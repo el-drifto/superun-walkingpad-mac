@@ -127,7 +127,9 @@ struct ControlView: View {
             Button {
                 tm.toggleStartPause()
             } label: {
-                Label(running ? t("Pause", "Pause") : t("Start", "Start"), systemImage: running ? "pause.fill" : "play.fill")
+                let countdown = tm.status.state == .countdown
+                Label(countdown ? t("Abbrechen", "Cancel") : running ? t("Pause", "Pause") : t("Start", "Start"),
+                      systemImage: countdown ? "xmark" : running ? "pause.fill" : "play.fill")
                     .frame(maxWidth: .infinity)
             }
             .keyboardShortcut(.space, modifiers: [])

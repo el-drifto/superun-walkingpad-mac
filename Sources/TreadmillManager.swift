@@ -49,6 +49,9 @@ final class TreadmillManager: NSObject, ObservableObject {
     private var writeChar: CBCharacteristic?
     private var keepaliveTimer: Timer?
     private var pendingSpeedAfterStart: Double?
+    /// Set when the user cancels during the countdown: the pad ignores pause there,
+    /// so we send stop and stop again if the belt starts anyway.
+    private var cancelRequestedAt: Date?
     private var userDisconnected = false
 
     private let logURL: URL = {
@@ -133,15 +136,27 @@ final class TreadmillManager: NSObject, ObservableObject {
 
     func pause() {
         guard let proto else { return }
-        log("⏸ Pause")
         pendingSpeedAfterStart = nil
+        if status.state == .countdown {
+            log("⏸ Pause during countdown → cancel")
+            cancelCountdown()
+            return
+        }
+        log("⏸ Pause")
         send(proto.pause(currentKmh: status.speed))
     }
 
     func stop() {
         guard let proto else { return }
-        log("⏹ Stop")
         pendingSpeedAfterStart = nil
+        if status.state == .countdown { cancelRequestedAt = Date() }
+        log("⏹ Stop")
+        send(proto.stop())
+    }
+
+    private func cancelCountdown() {
+        guard let proto else { return }
+        cancelRequestedAt = Date()
         send(proto.stop())
     }
 
@@ -213,6 +228,16 @@ final class TreadmillManager: NSObject, ObservableObject {
         let prev = status.state
         status = st
         if prev != st.state { log("Status: \(st.state.rawValue)") }
+        if let t0 = cancelRequestedAt {
+            if st.state == .stopped || Date().timeIntervalSince(t0) > 10 {
+                cancelRequestedAt = nil
+            } else if st.state == .running || st.state == .paused, let proto {
+                // Countdown finished despite the cancel: stop right away.
+                log("Belt started after cancel → stop")
+                cancelRequestedAt = nil
+                send(proto.stop())
+            }
+        }
         if st.state == .running, let pending = pendingSpeedAfterStart {
             pendingSpeedAfterStart = nil
             if abs(st.targetSpeed - pending) > 0.05, let proto {
