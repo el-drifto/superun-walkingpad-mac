@@ -38,8 +38,8 @@ If your treadmill works (or doesn't), please open an issue and attach the log (m
 Requirements: macOS 14 or later, Xcode Command Line Tools (`xcode-select --install`).
 
 ```bash
-git clone <this repo>
-cd <repo>
+git clone https://github.com/el-drifto/superun-walkingpad-mac.git
+cd superun-walkingpad-mac
 ./build.sh
 open build/WalkingPad.app
 ```
