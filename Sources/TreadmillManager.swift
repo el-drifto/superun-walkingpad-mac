@@ -245,8 +245,14 @@ extension TreadmillManager: CBCentralManagerDelegate {
 
     func centralManager(_ central: CBCentralManager, didDiscover p: CBPeripheral,
                         advertisementData adv: [String: Any], rssi RSSI: NSNumber) {
-        let name = (adv[CBAdvertisementDataLocalNameKey] as? String) ?? p.name ?? ""
+        var name = (adv[CBAdvertisementDataLocalNameKey] as? String) ?? p.name ?? ""
         let services = (adv[CBAdvertisementDataServiceUUIDsKey] as? [CBUUID]) ?? []
+        // PitPat pads expose the Bluetooth chip's generic name (e.g. "Mindtree-HID") until the
+        // scan response with the real name arrives; show something meaningful instead.
+        let pitpatService = services.contains(CBUUID(string: "FBA0")) || services.contains(CBUUID(string: "FFFF"))
+        if pitpatService && !["pitpat", "superun"].contains(where: { name.lowercased().contains($0) }) {
+            name = "PitPat-T01"
+        }
         let likely = Self.nameHints.contains { name.lowercased().contains($0) }
             || services.contains { Self.serviceHints.contains($0) }
         guard !name.isEmpty || likely else { return }
@@ -319,6 +325,12 @@ extension TreadmillManager: CBPeripheralDelegate {
         if writeChar != nil {
             savedDeviceID = p.identifier
             if let n = devices.first(where: { $0.id == p.identifier })?.name { UserDefaults.standard.set(n, forKey: "deviceName") }
+            // Repair names saved by 1.0.0 (generic chip name instead of the treadmill's name)
+            if proto is PitPatFBA0 || proto is PitPatFFFF,
+               let saved = UserDefaults.standard.string(forKey: "deviceName"),
+               !["pitpat", "superun"].contains(where: { saved.lowercased().contains($0) }) {
+                UserDefaults.standard.set("PitPat-T01", forKey: "deviceName")
+            }
             connection = .connected(UserDefaults.standard.string(forKey: "deviceName") ?? p.name ?? t("Laufband", "Treadmill"))
             startKeepalive()
             let initPkts = proto.initPackets()
