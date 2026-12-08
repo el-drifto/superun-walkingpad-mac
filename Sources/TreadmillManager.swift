@@ -146,14 +146,19 @@ final class TreadmillManager: NSObject, ObservableObject {
     }
 
     func applySpeed(_ kmh: Double) {
-        let v = (min(max(kmh, minSpeed), maxSpeed) * 10).rounded() / 10
+        let v = (min(max(kmh, minSpeed), maxSpeed) * 100).rounded() / 100
         targetSpeed = v
         guard let proto, status.state == .running else { return }
-        log("Speed → \(fmt(v)) km/h")
+        log("Speed → \(String(format: "%.2f", v)) km/h")
         send(proto.setSpeed(v))
     }
 
-    func changeSpeed(by delta: Double) { applySpeed(targetSpeed + delta) }
+    /// Steps the target by `delta` in the given display unit and snaps to that unit's grid.
+    func changeSpeed(by delta: Double, unit: SpeedUnit) {
+        let shown = unit.fromKmh(targetSpeed)
+        let snapped = ((shown + delta) / abs(delta)).rounded() * abs(delta)
+        applySpeed(unit.toKmh(snapped))
+    }
 
     func toggleStartPause() {
         status.state == .running || status.state == .countdown ? pause() : start()
@@ -195,7 +200,16 @@ final class TreadmillManager: NSObject, ObservableObject {
         status = TreadmillStatus()
     }
 
-    private func handleStatus(_ st: TreadmillStatus) {
+    private func handleStatus(_ raw: TreadmillStatus) {
+        var st = raw
+        if st.unitIsMph {
+            // Normalize to km/h internally; the UI converts for display.
+            let k = SpeedUnit.kmPerMile
+            st.speed *= k; st.targetSpeed *= k
+            st.maxSpeed = st.maxSpeed.map { $0 * k }
+            st.distanceKm = st.distanceKm.map { $0 * k }
+            st.unitIsMph = false
+        }
         let prev = status.state
         status = st
         if prev != st.state { log("Status: \(st.state.rawValue)") }

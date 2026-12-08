@@ -30,9 +30,10 @@ struct WalkingPadApp: App {
 
 struct MenuBarLabel: View {
     @EnvironmentObject var tm: TreadmillManager
+    @AppStorage(SpeedUnit.storageKey) private var speedUnit = "auto"
     var body: some View {
         if tm.status.state == .running {
-            Text("🚶 \(fmt(tm.status.speed))")
+            Text("🚶 \(fmt(SpeedUnit.effective.fromKmh(tm.status.speed)))")
         } else {
             Image(systemName: tm.isConnected ? "figure.walk" : "figure.walk.motion.trianglebadge.exclamationmark")
         }
@@ -43,6 +44,9 @@ struct ControlView: View {
     @EnvironmentObject var tm: TreadmillManager
     @Environment(\.openWindow) private var openWindow
     @AppStorage(AppLanguage.storageKey) private var language = "system"
+    @AppStorage(SpeedUnit.storageKey) private var speedUnit = "auto"
+
+    private var u: SpeedUnit { SpeedUnit.effective }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -60,7 +64,7 @@ struct ControlView: View {
         }
         .padding(16)
         .frame(width: 320)
-        .id(language)
+        .id(language + speedUnit)
     }
 
     private var header: some View {
@@ -74,11 +78,11 @@ struct ControlView: View {
         }
     }
 
-    private var unit: String { tm.status.unitIsMph ? "mph" : "km/h" }
+    private var unit: String { u.speedLabel }
 
     private var speedDisplay: some View {
         HStack(alignment: .firstTextBaseline) {
-            Text(fmt(tm.status.speed))
+            Text(fmt(u.fromKmh(tm.status.speed)))
                 .font(.system(size: 52, weight: .semibold, design: .rounded))
                 .monospacedDigit()
             Text(unit).foregroundStyle(.secondary)
@@ -102,7 +106,7 @@ struct ControlView: View {
     private var stats: some View {
         HStack {
             stat(t("Zeit", "Time"), tm.status.durationSec.map(timeString) ?? "–")
-            stat(t("Strecke", "Distance"), tm.status.distanceKm.map { String(format: "%.2f km", $0) } ?? "–")
+            stat(t("Strecke", "Distance"), tm.status.distanceKm.map { String(format: "%.2f %@", u.fromKmh($0), u.distanceLabel) } ?? "–")
             stat(t("Schritte", "Steps"), tm.status.steps.map(String.init) ?? "–")
             stat("kcal", tm.status.calories.map(String.init) ?? "–")
         }
@@ -146,21 +150,22 @@ struct ControlView: View {
             HStack {
                 Text(t("Zielgeschwindigkeit", "Target speed")).font(.caption).foregroundStyle(.secondary)
                 Spacer()
-                Text("\(fmt(tm.targetSpeed)) \(unit)").font(.caption.monospacedDigit())
+                Text("\(fmt(u.fromKmh(tm.targetSpeed))) \(unit)").font(.caption.monospacedDigit())
             }
             HStack {
-                Button { tm.changeSpeed(by: -0.5) } label: { Image(systemName: "minus") }
+                Button { tm.changeSpeed(by: -u.step, unit: u) } label: { Image(systemName: "minus") }
                     .keyboardShortcut(.downArrow, modifiers: [])
-                Slider(value: Binding(get: { tm.targetSpeed }, set: { tm.targetSpeed = ($0 * 10).rounded() / 10 }),
-                       in: tm.minSpeed...tm.maxSpeed) { editing in
+                Slider(value: Binding(get: { u.fromKmh(tm.targetSpeed) },
+                                      set: { tm.targetSpeed = u.toKmh(($0 * 10).rounded() / 10) }),
+                       in: u.fromKmh(tm.minSpeed)...u.fromKmh(tm.maxSpeed)) { editing in
                     if !editing { tm.applySpeed(tm.targetSpeed) }
                 }
-                Button { tm.changeSpeed(by: 0.5) } label: { Image(systemName: "plus") }
+                Button { tm.changeSpeed(by: u.step, unit: u) } label: { Image(systemName: "plus") }
                     .keyboardShortcut(.upArrow, modifiers: [])
             }
             HStack {
                 ForEach(presets, id: \.self) { v in
-                    Button(fmt(v)) { tm.applySpeed(v) }
+                    Button(fmt(v)) { tm.applySpeed(u.toKmh(v)) }
                         .buttonStyle(.bordered)
                         .frame(maxWidth: .infinity)
                 }
@@ -169,7 +174,7 @@ struct ControlView: View {
     }
 
     private var presets: [Double] {
-        [2.0, 3.0, 4.0, 5.0, 6.0].filter { $0 <= tm.maxSpeed + 0.01 }
+        u.presets.filter { u.toKmh($0) >= tm.minSpeed - 0.01 && u.toKmh($0) <= tm.maxSpeed + 0.01 }
     }
 
     private var deviceList: some View {
@@ -228,6 +233,14 @@ struct ControlView: View {
                 Text(t("Systemsprache", "System language")).tag(AppLanguage.system.rawValue)
                 Text("Deutsch").tag(AppLanguage.de.rawValue)
                 Text("English").tag(AppLanguage.en.rawValue)
+            }
+            .pickerStyle(.inline)
+            Divider()
+            Picker(t("Einheit", "Units"), selection: $speedUnit) {
+                Text(t("Automatisch (\(SpeedUnit.autoResolved.speedLabel))", "Automatic (\(SpeedUnit.autoResolved.speedLabel))"))
+                    .tag(SpeedUnit.auto.rawValue)
+                Text("km/h").tag(SpeedUnit.kmh.rawValue)
+                Text("mph").tag(SpeedUnit.mph.rawValue)
             }
             .pickerStyle(.inline)
             Divider()

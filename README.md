@@ -14,11 +14,12 @@
 ## Features
 
 - Lives in the menu bar and shows the current speed while you walk
-- Start / pause / stop, speed slider, ±0.5 km/h buttons and presets (2–6 km/h)
+- Start / pause / stop, speed slider, ± buttons and presets (2–6 km/h or 1–3.5 mph)
 - Live stats: time, distance, steps, calories
 - Keyboard shortcuts in the popover: **Space** start/pause · **S** stop · **↑ / ↓** speed
 - Finds the treadmill automatically and reconnects on launch
-- Settings (⚙︎) menu: language, log window with all sent/received packets, disconnect, forget device
+- km/h or mph – automatic (mph for US/UK region settings) or chosen in the ⚙︎ menu
+- Settings (⚙︎) menu: language, units, log window with all sent/received packets, disconnect, forget device
 - About window with version, author and credits
 - German and English UI – follows your macOS language (German for de-DE/AT/CH, English everywhere else), switchable in the ⚙︎ menu
 
@@ -86,6 +87,7 @@ Sources/App.swift              SwiftUI menu bar UI
 Sources/TreadmillManager.swift CoreBluetooth connection, state, logging
 Sources/Protocols.swift        PitPat FBA0 / FFFF and FTMS packet encoding & parsing
 Sources/L10n.swift             German / English texts and system language detection
+Sources/Units.swift            km/h ↔ mph display conversion
 Resources/*.lproj              Localized Bluetooth permission prompt
 Assets/make_icon.swift         Generates the app icon
 build.sh                       Builds the .app bundle without Xcode
