@@ -32,6 +32,7 @@ struct WalkingPadApp: App {
 struct MenuBarLabel: View {
     @EnvironmentObject var tm: TreadmillManager
     @AppStorage(SpeedUnit.storageKey) private var speedUnit = "auto"
+    @AppStorage(AppLanguage.storageKey) private var language = "system"
     var body: some View {
         Group {
             if tm.status.state == .running {
@@ -153,7 +154,8 @@ struct ControlView: View {
                       systemImage: countdown ? "xmark" : running ? "pause.fill" : "play.fill")
                     .frame(maxWidth: .infinity)
             }
-            .keyboardShortcut(.space, modifiers: [])
+            .keyboardShortcut(spaceShortcutEnabled ? KeyboardShortcut(.space, modifiers: []) : nil)
+            .disabled(tm.status.state == .unknown)
             .buttonStyle(SolidButtonStyle(fill: tm.status.state == .countdown ? .cancelSlate : running ? .pauseOrange : .startGreen))
 
             Button(role: .destructive) {
@@ -164,6 +166,12 @@ struct ControlView: View {
             .keyboardShortcut("s", modifiers: [])
             .buttonStyle(OutlineButtonStyle())
         }
+    }
+
+    /// Space as a global shortcut would hijack Space on a focused control (e.g. Stop) for
+    /// VoiceOver and Full Keyboard Access users, so it is only active without them.
+    private var spaceShortcutEnabled: Bool {
+        !NSWorkspace.shared.isVoiceOverEnabled && !NSApp.isFullKeyboardAccessEnabled
     }
 
     private var speedControls: some View {
@@ -183,7 +191,7 @@ struct ControlView: View {
                     .accessibilityHint(t("Verringert die Geschwindigkeit um \(Speech.number(u.step, digits: 2)). Taste Pfeil nach unten.",
                                          "Decreases the speed by \(Speech.number(u.step, digits: 2)). Down arrow key."))
                 Slider(value: Binding(get: { u.fromKmh(tm.targetSpeed) },
-                                      set: { tm.targetSpeed = u.toKmh(($0 * 10).rounded() / 10) }),
+                                      set: { tm.targetSpeed = min(max(u.toKmh(($0 * 10).rounded() / 10), tm.minSpeed), tm.maxSpeed) }),
                        in: u.fromKmh(tm.minSpeed)...u.fromKmh(tm.maxSpeed)) { editing in
                     if !editing { tm.applySpeed(tm.targetSpeed) }
                 }
@@ -330,7 +338,7 @@ struct ControlView: View {
                 .buttonStyle(.link)
             Spacer()
             settingsMenu
-            Button(t("Beenden", "Quit")) { NSApp.terminate(nil) }
+            Button(t("Beenden", "Quit")) { quit() }
                 .buttonStyle(.link)
                 .keyboardShortcut("q")
         }
@@ -352,6 +360,13 @@ struct ControlView: View {
         }
         .padding(10)
         .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
+    }
+
+    /// Stops a moving belt first and gives the write a moment to go out before quitting.
+    private func quit() {
+        let active = [.running, .countdown, .paused].contains(tm.status.state)
+        tm.stopIfActive(reason: "quit")
+        DispatchQueue.main.asyncAfter(deadline: .now() + (active ? 0.5 : 0)) { NSApp.terminate(nil) }
     }
 
     private func open(_ id: String) {
@@ -476,18 +491,20 @@ struct LogView: View {
                 Spacer()
                 Button(t("Kopieren", "Copy")) {
                     NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(tm.logLines.joined(separator: "\n"), forType: .string)
+                    NSPasteboard.general.setString(tm.logLines.map(\.text).joined(separator: "\n"), forType: .string)
                 }
             }
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 1) {
-                        ForEach(Array(tm.logLines.enumerated()), id: \.offset) { i, line in
-                            Text(line).font(.system(.caption, design: .monospaced)).textSelection(.enabled).id(i)
+                        ForEach(tm.logLines) { line in
+                            Text(line.text).font(.system(.caption, design: .monospaced)).textSelection(.enabled).id(line.id)
                         }
                     }
                 }
-                .onChange(of: tm.logLines.count) { _, n in proxy.scrollTo(n - 1, anchor: .bottom) }
+                .onChange(of: tm.logLines.last?.id) { _, id in
+                    if let id { proxy.scrollTo(id, anchor: .bottom) }
+                }
             }
         }
         .padding()

@@ -22,6 +22,11 @@ enum ConnectionState: Equatable {
     }
 }
 
+struct LogLine: Identifiable {
+    let id: Int
+    let text: String
+}
+
 struct FoundDevice: Identifiable, Equatable {
     let id: UUID
     let name: String
@@ -43,10 +48,12 @@ final class TreadmillManager: NSObject, ObservableObject {
         didSet { UserDefaults.standard.set(favorites.map { $0 ?? -1 }, forKey: "favorites") }
     }
     @Published var protocolName: String = "–"
-    @Published var logLines: [String] = []
+    @Published var logLines: [LogLine] = []
+    private var logCounter = 0
 
     let minSpeed = 1.5   // BA10-B belt does not go below 1.5 km/h (verified)
-    var maxSpeed: Double { status.maxSpeed ?? 6.0 }
+    /// Never below minSpeed + 0.5, so the slider range can't become invalid (crash).
+    var maxSpeed: Double { max(status.maxSpeed ?? 6.0, minSpeed + 0.5) }
 
     private var central: CBCentralManager!
     private var peripheral: CBPeripheral?
@@ -54,13 +61,22 @@ final class TreadmillManager: NSObject, ObservableObject {
     private var proto: TreadmillProtocol?
     private var writeChar: CBCharacteristic?
     private var keepaliveTimer: Timer?
-    private var pendingSpeedAfterStart: Double?
+    /// After Start: set the current target speed once the belt runs (read at that moment,
+    /// so changes made during the countdown are not lost).
+    private var applyTargetWhenRunning = false
+    /// Outgoing packets not yet written; Stop/Pause cancel them so nothing overtakes a Stop.
+    private var pendingWrites: [DispatchWorkItem] = []
+    /// The treadmill's own unit setting (from status); outgoing speeds must use it.
+    private var deviceUsesMph = false
     /// Set when the user cancels during the countdown: the pad ignores pause there,
     /// so we send stop and stop again if the belt starts anyway.
     private var cancelRequestedAt: Date?
     /// Announce via VoiceOver once the belt reaches the requested speed.
     private var awaitingTargetAnnouncement = false
     private var userDisconnected = false
+    private var scanGeneration = 0
+    private var lastStatusAt: Date?
+    private var watchdog: Timer?
 
     private let logURL: URL = {
         let dir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs")
@@ -80,20 +96,40 @@ final class TreadmillManager: NSObject, ObservableObject {
         super.init()
         log("App started")
         central = CBCentralManager(delegate: self, queue: .main)
+        // Safety: don't leave the belt running unattended when the Mac sleeps or the app quits.
+        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.stopIfActive(reason: "system sleep")
+        }
+        NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.stopIfActive(reason: "quit")
+        }
     }
 
     // MARK: Logging
 
+    private static let timestampFormatter = ISO8601DateFormatter()
+
     func log(_ msg: String) {
-        let ts = ISO8601DateFormatter().string(from: Date())
+        rotateLogIfNeeded()
+        let ts = Self.timestampFormatter.string(from: Date())
         let line = "\(ts) \(msg)"
-        logLines.append(line)
+        logCounter += 1
+        logLines.append(LogLine(id: logCounter, text: line))
         if logLines.count > 300 { logLines.removeFirst(logLines.count - 300) }
         if let h = try? FileHandle(forWritingTo: logURL) {
             h.seekToEndOfFile(); h.write((line + "\n").data(using: .utf8)!); try? h.close()
         } else {
             try? (line + "\n").write(to: logURL, atomically: true, encoding: .utf8)
         }
+    }
+
+    /// Keeps the log file below ~2 MB (one previous file is kept as .old).
+    private func rotateLogIfNeeded() {
+        guard let size = (try? FileManager.default.attributesOfItem(atPath: logURL.path))?[.size] as? Int,
+              size > 2_000_000 else { return }
+        let old = logURL.appendingPathExtension("old")
+        try? FileManager.default.removeItem(at: old)
+        try? FileManager.default.moveItem(at: logURL, to: old)
     }
 
     // MARK: Public API
@@ -104,8 +140,10 @@ final class TreadmillManager: NSObject, ObservableObject {
         connection = .scanning
         log("Scan started")
         central.scanForPeripherals(withServices: nil, options: [CBCentralManagerScanOptionAllowDuplicatesKey: false])
+        scanGeneration += 1
+        let generation = scanGeneration
         DispatchQueue.main.asyncAfter(deadline: .now() + 15) { [weak self] in
-            guard let self, self.connection == .scanning else { return }
+            guard let self, self.scanGeneration == generation, self.connection == .scanning else { return }
             self.central.stopScan()
             self.connection = .idle
             self.log("Scan finished, \(self.devices.count) devices")
@@ -115,48 +153,87 @@ final class TreadmillManager: NSObject, ObservableObject {
     func connect(_ id: UUID) {
         guard let p = peripherals[id] ?? central.retrievePeripherals(withIdentifiers: [id]).first else { return }
         central.stopScan()
+        if let old = peripheral, old !== p {
+            // Never keep two connections: a late connect of the old device would mix up the state.
+            old.delegate = nil
+            central.cancelPeripheralConnection(old)
+            resetConnection()
+        }
         userDisconnected = false
         peripheral = p
         p.delegate = self
-        connection = .connecting(UserDefaults.standard.string(forKey: "deviceName") ?? p.name ?? t("Laufband", "Treadmill"))
+        connection = .connecting(displayName(for: p))
         log("Connecting to \(p.name ?? "?") \(id)")
         central.connect(p)
     }
 
     func disconnect() {
+        let stopSent = stopIfActive(reason: "disconnect")
         userDisconnected = true
-        if let p = peripheral { central.cancelPeripheralConnection(p) }
+        if let p = peripheral {
+            // Give a just-sent Stop time to reach the treadmill before dropping the link.
+            DispatchQueue.main.asyncAfter(deadline: .now() + (stopSent ? 0.5 : 0)) { [weak self] in
+                self?.central.cancelPeripheralConnection(p)
+            }
+        }
+        if !isConnected {
+            // A pending connect may not report a disconnect; don't stay in "Connecting …".
+            resetConnection()
+            connection = .idle
+        }
+    }
+
+    private func displayName(for p: CBPeripheral) -> String {
+        UserDefaults.standard.string(forKey: "deviceName") ?? p.name ?? t("Laufband", "Treadmill")
+    }
+
+    /// Stops the belt if it is moving or about to move (used on quit and system sleep).
+    @discardableResult
+    func stopIfActive(reason: String) -> Bool {
+        guard isConnected, [.running, .countdown, .paused].contains(status.state), let proto,
+              let p = peripheral, let c = writeChar else { return false }
+        cancelPendingWrites()
+        log("⏹ Stop (\(reason))")
+        // Write immediately (no asyncAfter) – the app may be about to quit or sleep.
+        for pkt in proto.stop() { p.writeValue(pkt, for: c, type: proto.writeType == .withoutResponse ? .withoutResponse : .withResponse) }
+        return true
     }
 
     func forgetDevice() {
         disconnect()
         savedDeviceID = nil
+        UserDefaults.standard.removeObject(forKey: "deviceName")
     }
 
     var isConnected: Bool { if case .connected = connection { return true }; return false }
 
     func start() {
         guard let proto else { return }
+        guard status.state != .unknown else { log("Start ignored – treadmill state unknown"); return }
+        targetSpeed = clamp(targetSpeed)
         log("▶︎ Start (target \(fmt(targetSpeed)) km/h)")
-        pendingSpeedAfterStart = targetSpeed
-        send(proto.start(speedKmh: targetSpeed))
+        cancelRequestedAt = nil
+        applyTargetWhenRunning = true
+        send(proto.start(speedKmh: deviceSpeed(targetSpeed)))
     }
 
     func pause() {
         guard let proto else { return }
-        pendingSpeedAfterStart = nil
+        applyTargetWhenRunning = false
+        cancelPendingWrites()
         if status.state == .countdown {
             log("⏸ Pause during countdown → cancel")
             cancelCountdown()
             return
         }
         log("⏸ Pause")
-        send(proto.pause(currentKmh: status.speed))
+        send(proto.pause(currentKmh: deviceSpeed(status.speed)))
     }
 
     func stop() {
         guard let proto else { return }
-        pendingSpeedAfterStart = nil
+        applyTargetWhenRunning = false
+        cancelPendingWrites()
         if status.state == .countdown { cancelRequestedAt = Date() }
         log("⏹ Stop")
         send(proto.stop())
@@ -169,12 +246,21 @@ final class TreadmillManager: NSObject, ObservableObject {
     }
 
     func applySpeed(_ kmh: Double) {
-        let v = (min(max(kmh, minSpeed), maxSpeed) * 100).rounded() / 100
+        let v = clamp(kmh)
         targetSpeed = v
         guard let proto, status.state == .running else { return }
         log("Speed → \(String(format: "%.2f", v)) km/h")
         awaitingTargetAnnouncement = true
-        send(proto.setSpeed(v))
+        send(proto.setSpeed(deviceSpeed(v)))
+    }
+
+    private func clamp(_ kmh: Double) -> Double {
+        (min(max(kmh, minSpeed), maxSpeed) * 100).rounded() / 100
+    }
+
+    /// km/h → the unit the treadmill itself is set to.
+    private func deviceSpeed(_ kmh: Double) -> Double {
+        deviceUsesMph ? kmh / SpeedUnit.kmPerMile : kmh
     }
 
     /// Steps the target by `delta` in the given display unit and snaps to that unit's grid.
@@ -258,25 +344,59 @@ final class TreadmillManager: NSObject, ObservableObject {
         if type == .withoutResponse && !c.properties.contains(.writeWithoutResponse) { type = .withResponse }
         if type == .withResponse && !c.properties.contains(.write) { type = .withoutResponse }
         for (i, pkt) in packets.enumerated() {
-            DispatchQueue.main.asyncAfter(deadline: .now() + Double(i) * 0.15) { [weak self] in
+            var item: DispatchWorkItem!
+            item = DispatchWorkItem { [weak self] in
+                guard let self else { return }
+                self.pendingWrites.removeAll { $0 === item }
+                guard self.peripheral === p, self.writeChar === c, p.state == .connected else { return }
                 p.writeValue(pkt, for: c, type: type)
-                self?.log("→ \(pkt.hex)")
+                self.log("→ \(pkt.hex)")
             }
+            pendingWrites.append(item)
+            DispatchQueue.main.asyncAfter(deadline: .now() + Double(i) * 0.15, execute: item)
         }
+    }
+
+    private func cancelPendingWrites() {
+        if !pendingWrites.isEmpty { log("Dropped \(pendingWrites.count) queued packet(s)") }
+        pendingWrites.forEach { $0.cancel() }
+        pendingWrites.removeAll()
     }
 
     private func startKeepalive() {
         keepaliveTimer?.invalidate()
         guard let interval = proto?.keepaliveInterval else { return }
-        keepaliveTimer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
+        let timer = Timer(timeInterval: interval, repeats: true) { [weak self] _ in
             guard let self, let p = self.peripheral, let c = self.writeChar, let ka = self.proto?.keepalive() else { return }
             p.writeValue(ka, for: c, type: .withoutResponse)
         }
+        RunLoop.main.add(timer, forMode: .common)   // keep running while menus or sliders are tracked
+        keepaliveTimer = timer
+    }
+
+    /// Marks the state as unknown when the treadmill stops sending status (stale connection).
+    private func startWatchdog() {
+        watchdog?.invalidate()
+        let timer = Timer(timeInterval: 2, repeats: true) { [weak self] _ in
+            guard let self, self.isConnected, let last = self.lastStatusAt,
+                  Date().timeIntervalSince(last) > 6, self.status.state != .unknown else { return }
+            self.log("⚠︎ No status for 6 s")
+            self.status.state = .unknown
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        watchdog = timer
     }
 
     private func resetConnection() {
         keepaliveTimer?.invalidate()
         keepaliveTimer = nil
+        watchdog?.invalidate()
+        watchdog = nil
+        lastStatusAt = nil
+        applyTargetWhenRunning = false
+        pendingWrites.forEach { $0.cancel() }
+        pendingWrites.removeAll()
+        cancelRequestedAt = nil
         writeChar = nil
         proto = nil
         protocolName = "–"
@@ -285,6 +405,7 @@ final class TreadmillManager: NSObject, ObservableObject {
 
     private func handleStatus(_ raw: TreadmillStatus) {
         var st = raw
+        deviceUsesMph = st.unitIsMph
         if st.unitIsMph {
             // Normalize to km/h internally; the UI converts for display.
             let k = SpeedUnit.kmPerMile
@@ -293,6 +414,7 @@ final class TreadmillManager: NSObject, ObservableObject {
             st.distanceKm = st.distanceKm.map { $0 * k }
             st.unitIsMph = false
         }
+        lastStatusAt = Date()
         let prev = status.state
         status = st
         if prev != st.state {
@@ -313,11 +435,12 @@ final class TreadmillManager: NSObject, ObservableObject {
                 send(proto.stop())
             }
         }
-        if st.state == .running, let pending = pendingSpeedAfterStart {
-            pendingSpeedAfterStart = nil
-            if abs(st.targetSpeed - pending) > 0.05, let proto {
-                log("Setting start speed \(fmt(pending)) km/h")
-                send(proto.setSpeed(pending))
+        if st.state == .running, applyTargetWhenRunning {
+            applyTargetWhenRunning = false
+            let wanted = clamp(targetSpeed)
+            if abs(st.targetSpeed - wanted) > 0.05, let proto {
+                log("Setting start speed \(fmt(wanted)) km/h")
+                send(proto.setSpeed(deviceSpeed(wanted)))
             }
         }
     }
@@ -349,7 +472,8 @@ extension TreadmillManager: CBCentralManagerDelegate {
         let services = (adv[CBAdvertisementDataServiceUUIDsKey] as? [CBUUID]) ?? []
         // PitPat pads expose the Bluetooth chip's generic name (e.g. "Mindtree-HID") until the
         // scan response with the real name arrives; show something meaningful instead.
-        let pitpatService = services.contains(CBUUID(string: "FBA0")) || services.contains(CBUUID(string: "FFFF"))
+        // FFFF is a common generic vendor UUID, so only FBA0 identifies a PitPat pad for sure.
+        let pitpatService = services.contains(CBUUID(string: "FBA0"))
         if pitpatService && !["pitpat", "superun"].contains(where: { name.lowercased().contains($0) }) {
             name = "PitPat-T01"
         }
@@ -363,28 +487,32 @@ extension TreadmillManager: CBCentralManagerDelegate {
             log("Found: \(name) rssi=\(RSSI) services=\(services.map(\.uuidString)) \(likely ? "★" : "")")
         }
         // Auto-connect to the first obvious match
-        if likely, savedDeviceID == nil, connection == .scanning {
+        let surelyTreadmill = pitpatService || ["pitpat", "superun"].contains(where: { name.lowercased().contains($0) })
+        if surelyTreadmill, savedDeviceID == nil, connection == .scanning {
             connect(p.identifier)
         }
     }
 
     func centralManager(_ central: CBCentralManager, didConnect p: CBPeripheral) {
+        guard p === peripheral else { central.cancelPeripheralConnection(p); return }
         log("Connected, discovering services …")
         p.discoverServices(nil)
     }
 
     func centralManager(_ central: CBCentralManager, didFailToConnect p: CBPeripheral, error: Error?) {
+        guard p === peripheral else { return }
         log("Connection failed: \(error?.localizedDescription ?? "?")")
         connection = .idle
     }
 
     func centralManager(_ central: CBCentralManager, didDisconnectPeripheral p: CBPeripheral, error: Error?) {
+        guard p === peripheral else { return }
         log("Disconnected \(error?.localizedDescription ?? "")")
         resetConnection()
         connection = .idle
         if !userDisconnected {
             // Try to reconnect (pending connect never times out on CoreBluetooth)
-            connection = .connecting(p.name ?? t("Laufband", "Treadmill"))
+            connection = .connecting(displayName(for: p))
             central.connect(p)
         }
     }
@@ -394,6 +522,7 @@ extension TreadmillManager: CBCentralManagerDelegate {
 
 extension TreadmillManager: CBPeripheralDelegate {
     func peripheral(_ p: CBPeripheral, didDiscoverServices error: Error?) {
+        guard p === peripheral else { return }
         let services = p.services ?? []
         log("Services: \(services.map(\.uuid.uuidString))")
         for s in services { p.discoverCharacteristics(nil, for: s) }
@@ -408,10 +537,16 @@ extension TreadmillManager: CBPeripheralDelegate {
                 break
             }
         }
-        if proto == nil { log("⚠︎ No known protocol found – please check the log") }
+        if proto == nil {
+            log("⚠︎ No known protocol found – disconnecting")
+            userDisconnected = true
+            central.cancelPeripheralConnection(p)
+            connection = .idle
+        }
     }
 
     func peripheral(_ p: CBPeripheral, didDiscoverCharacteristicsFor service: CBService, error: Error?) {
+        guard p === peripheral else { return }
         for c in service.characteristics ?? [] {
             log("  [\(service.uuid.uuidString)] char \(c.uuid.uuidString) props=\(c.properties.rawValue)")
         }
@@ -426,13 +561,14 @@ extension TreadmillManager: CBPeripheralDelegate {
             savedDeviceID = p.identifier
             if let n = devices.first(where: { $0.id == p.identifier })?.name { UserDefaults.standard.set(n, forKey: "deviceName") }
             // Repair names saved by 1.0.0 (generic chip name instead of the treadmill's name)
-            if proto is PitPatFBA0 || proto is PitPatFFFF,
+            if proto is PitPatFBA0,
                let saved = UserDefaults.standard.string(forKey: "deviceName"),
                !["pitpat", "superun"].contains(where: { saved.lowercased().contains($0) }) {
                 UserDefaults.standard.set("PitPat-T01", forKey: "deviceName")
             }
             connection = .connected(UserDefaults.standard.string(forKey: "deviceName") ?? p.name ?? t("Laufband", "Treadmill"))
             startKeepalive()
+            startWatchdog()
             let initPkts = proto.initPackets()
             if !initPkts.isEmpty { send(initPkts) }
         } else {
@@ -441,7 +577,7 @@ extension TreadmillManager: CBPeripheralDelegate {
     }
 
     func peripheral(_ p: CBPeripheral, didUpdateValueFor c: CBCharacteristic, error: Error?) {
-        guard let data = c.value else { return }
+        guard p === peripheral, let data = c.value else { return }
         let parsed = proto?.parse(data, from: c.uuid)
         if UserDefaults.standard.bool(forKey: "verboseLog") || parsed == nil {
             log("← [\(c.uuid.uuidString)] \(data.hex)")

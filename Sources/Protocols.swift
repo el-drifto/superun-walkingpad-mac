@@ -135,7 +135,9 @@ final class PitPatFBA0: TreadmillProtocol {
     func stop() -> [Data] { [pkt(0, 0)] }
 
     func parse(_ data: Data, from uuid: CBUUID) -> TreadmillStatus? {
-        parsePitpatStatus([UInt8](data))
+        let d = [UInt8](data)
+        guard d.first == 0x66 else { return nil }   // status packets start with 66 35; ignore other replies
+        return parsePitpatStatus(d)
     }
 }
 
