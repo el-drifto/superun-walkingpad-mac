@@ -12,12 +12,12 @@ enum ConnectionState: Equatable {
 
     var label: String {
         switch self {
-        case .bluetoothOff: return "Bluetooth ist aus"
-        case .unauthorized: return "Keine Bluetooth-Berechtigung"
-        case .idle: return "Nicht verbunden"
-        case .scanning: return "Suche Laufband …"
-        case .connecting(let n): return "Verbinde mit \(n) …"
-        case .connected(let n): return "Verbunden: \(n)"
+        case .bluetoothOff: return t("Bluetooth ist aus", "Bluetooth is off")
+        case .unauthorized: return t("Keine Bluetooth-Berechtigung", "No Bluetooth permission")
+        case .idle: return t("Nicht verbunden", "Not connected")
+        case .scanning: return t("Suche Laufband …", "Searching for treadmill …")
+        case .connecting(let n): return t("Verbinde mit \(n) …", "Connecting to \(n) …")
+        case .connected(let n): return t("Verbunden: \(n)", "Connected: \(n)")
         }
     }
 }
@@ -67,7 +67,7 @@ final class TreadmillManager: NSObject, ObservableObject {
 
     override init() {
         super.init()
-        log("App gestartet")
+        log("App started")
         central = CBCentralManager(delegate: self, queue: .main)
     }
 
@@ -91,13 +91,13 @@ final class TreadmillManager: NSObject, ObservableObject {
         guard central.state == .poweredOn else { return }
         devices = []
         connection = .scanning
-        log("Scan gestartet")
+        log("Scan started")
         central.scanForPeripherals(withServices: nil, options: [CBCentralManagerScanOptionAllowDuplicatesKey: false])
         DispatchQueue.main.asyncAfter(deadline: .now() + 15) { [weak self] in
             guard let self, self.connection == .scanning else { return }
             self.central.stopScan()
             self.connection = .idle
-            self.log("Scan beendet, \(self.devices.count) Geräte")
+            self.log("Scan finished, \(self.devices.count) devices")
         }
     }
 
@@ -107,8 +107,8 @@ final class TreadmillManager: NSObject, ObservableObject {
         userDisconnected = false
         peripheral = p
         p.delegate = self
-        connection = .connecting(UserDefaults.standard.string(forKey: "deviceName") ?? p.name ?? "Laufband")
-        log("Verbinde mit \(p.name ?? "?") \(id)")
+        connection = .connecting(UserDefaults.standard.string(forKey: "deviceName") ?? p.name ?? t("Laufband", "Treadmill"))
+        log("Connecting to \(p.name ?? "?") \(id)")
         central.connect(p)
     }
 
@@ -126,7 +126,7 @@ final class TreadmillManager: NSObject, ObservableObject {
 
     func start() {
         guard let proto else { return }
-        log("▶︎ Start (Ziel \(fmt(targetSpeed)) km/h)")
+        log("▶︎ Start (target \(fmt(targetSpeed)) km/h)")
         pendingSpeedAfterStart = targetSpeed
         send(proto.start(speedKmh: targetSpeed))
     }
@@ -149,7 +149,7 @@ final class TreadmillManager: NSObject, ObservableObject {
         let v = (min(max(kmh, minSpeed), maxSpeed) * 10).rounded() / 10
         targetSpeed = v
         guard let proto, status.state == .running else { return }
-        log("Geschwindigkeit → \(fmt(v)) km/h")
+        log("Speed → \(fmt(v)) km/h")
         send(proto.setSpeed(v))
     }
 
@@ -163,7 +163,7 @@ final class TreadmillManager: NSObject, ObservableObject {
 
     private func send(_ packets: [Data]) {
         guard let p = peripheral, let c = writeChar, let proto else {
-            log("Senden nicht möglich – nicht verbunden")
+            log("Cannot send – not connected")
             return
         }
         var type = proto.writeType
@@ -202,7 +202,7 @@ final class TreadmillManager: NSObject, ObservableObject {
         if st.state == .running, let pending = pendingSpeedAfterStart {
             pendingSpeedAfterStart = nil
             if abs(st.targetSpeed - pending) > 0.05, let proto {
-                log("Setze Startgeschwindigkeit \(fmt(pending)) km/h")
+                log("Setting start speed \(fmt(pending)) km/h")
                 send(proto.setSpeed(pending))
             }
         }
@@ -213,7 +213,7 @@ final class TreadmillManager: NSObject, ObservableObject {
 
 extension TreadmillManager: CBCentralManagerDelegate {
     func centralManagerDidUpdateState(_ central: CBCentralManager) {
-        log("Bluetooth-Status: \(central.state.rawValue)")
+        log("Bluetooth state: \(central.state.rawValue)")
         switch central.state {
         case .poweredOn:
             connection = .idle
@@ -238,9 +238,9 @@ extension TreadmillManager: CBCentralManagerDelegate {
         guard !name.isEmpty || likely else { return }
         peripherals[p.identifier] = p
         if !devices.contains(where: { $0.id == p.identifier }) {
-            devices.append(FoundDevice(id: p.identifier, name: name.isEmpty ? "Unbekannt" : name, rssi: RSSI.intValue, likely: likely))
+            devices.append(FoundDevice(id: p.identifier, name: name.isEmpty ? t("Unbekannt", "Unknown") : name, rssi: RSSI.intValue, likely: likely))
             devices.sort { ($0.likely ? 1 : 0, $0.rssi) > ($1.likely ? 1 : 0, $1.rssi) }
-            log("Gefunden: \(name) rssi=\(RSSI) services=\(services.map(\.uuidString)) \(likely ? "★" : "")")
+            log("Found: \(name) rssi=\(RSSI) services=\(services.map(\.uuidString)) \(likely ? "★" : "")")
         }
         // Auto-connect to the first obvious match
         if likely, savedDeviceID == nil, connection == .scanning {
@@ -249,22 +249,22 @@ extension TreadmillManager: CBCentralManagerDelegate {
     }
 
     func centralManager(_ central: CBCentralManager, didConnect p: CBPeripheral) {
-        log("Verbunden, lese Services …")
+        log("Connected, discovering services …")
         p.discoverServices(nil)
     }
 
     func centralManager(_ central: CBCentralManager, didFailToConnect p: CBPeripheral, error: Error?) {
-        log("Verbindung fehlgeschlagen: \(error?.localizedDescription ?? "?")")
+        log("Connection failed: \(error?.localizedDescription ?? "?")")
         connection = .idle
     }
 
     func centralManager(_ central: CBCentralManager, didDisconnectPeripheral p: CBPeripheral, error: Error?) {
-        log("Getrennt \(error?.localizedDescription ?? "")")
+        log("Disconnected \(error?.localizedDescription ?? "")")
         resetConnection()
         connection = .idle
         if !userDisconnected {
             // Try to reconnect (pending connect never times out on CoreBluetooth)
-            connection = .connecting(p.name ?? "Laufband")
+            connection = .connecting(p.name ?? t("Laufband", "Treadmill"))
             central.connect(p)
         }
     }
@@ -284,11 +284,11 @@ extension TreadmillManager: CBPeripheralDelegate {
             if services.contains(where: { $0.uuid == candidate.serviceUUID }) {
                 proto = candidate
                 protocolName = candidate.name
-                log("Protokoll: \(candidate.name)")
+                log("Protocol: \(candidate.name)")
                 break
             }
         }
-        if proto == nil { log("⚠︎ Kein bekanntes Protokoll gefunden – bitte Log prüfen") }
+        if proto == nil { log("⚠︎ No known protocol found – please check the log") }
     }
 
     func peripheral(_ p: CBPeripheral, didDiscoverCharacteristicsFor service: CBService, error: Error?) {
@@ -305,12 +305,12 @@ extension TreadmillManager: CBPeripheralDelegate {
         if writeChar != nil {
             savedDeviceID = p.identifier
             if let n = devices.first(where: { $0.id == p.identifier })?.name { UserDefaults.standard.set(n, forKey: "deviceName") }
-            connection = .connected(UserDefaults.standard.string(forKey: "deviceName") ?? p.name ?? "Laufband")
+            connection = .connected(UserDefaults.standard.string(forKey: "deviceName") ?? p.name ?? t("Laufband", "Treadmill"))
             startKeepalive()
             let initPkts = proto.initPackets()
             if !initPkts.isEmpty { send(initPkts) }
         } else {
-            log("⚠︎ Schreib-Characteristic \(proto.writeUUID) fehlt")
+            log("⚠︎ Write characteristic \(proto.writeUUID) missing")
         }
     }
 
@@ -324,11 +324,11 @@ extension TreadmillManager: CBPeripheralDelegate {
     }
 
     func peripheral(_ p: CBPeripheral, didWriteValueFor c: CBCharacteristic, error: Error?) {
-        if let error { log("Schreibfehler: \(error.localizedDescription)") }
+        if let error { log("Write error: \(error.localizedDescription)") }
     }
 
     func peripheral(_ p: CBPeripheral, didUpdateNotificationStateFor c: CBCharacteristic, error: Error?) {
-        log("Notify \(c.uuid.uuidString): \(c.isNotifying ? "an" : "aus") \(error?.localizedDescription ?? "")")
+        log("Notify \(c.uuid.uuidString): \(c.isNotifying ? "on" : "off") \(error?.localizedDescription ?? "")")
     }
 }
 

@@ -18,8 +18,9 @@
 - Live stats: time, distance, steps, calories
 - Keyboard shortcuts in the popover: **Space** start/pause · **S** stop · **↑ / ↓** speed
 - Finds the treadmill automatically and reconnects on launch
-- Log window with all sent and received packets (handy for adding new models)
+- Settings (⚙︎) menu: language, log window with all sent/received packets, disconnect, forget device
 - About window with version, author and credits
+- German and English UI – follows your macOS language (German for de-DE/AT/CH, English everywhere else), switchable in the ⚙︎ menu
 
 ## Supported treadmills
 
@@ -84,6 +85,8 @@ Service `FBA0`, write characteristic `FBA1`, notify characteristic `FBA2`.
 Sources/App.swift              SwiftUI menu bar UI
 Sources/TreadmillManager.swift CoreBluetooth connection, state, logging
 Sources/Protocols.swift        PitPat FBA0 / FFFF and FTMS packet encoding & parsing
+Sources/L10n.swift             German / English texts and system language detection
+Resources/*.lproj              Localized Bluetooth permission prompt
 Assets/make_icon.swift         Generates the app icon
 build.sh                       Builds the .app bundle without Xcode
 ```

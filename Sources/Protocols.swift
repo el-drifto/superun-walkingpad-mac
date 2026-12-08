@@ -4,11 +4,17 @@ import Foundation
 // MARK: - Shared model
 
 enum BeltState: String {
-    case unknown = "–"
-    case stopped = "Gestoppt"
-    case countdown = "Countdown"
-    case running = "Läuft"
-    case paused = "Pausiert"
+    case unknown, stopped, countdown, running, paused
+
+    var label: String {
+        switch self {
+        case .unknown: return "–"
+        case .stopped: return t("Gestoppt", "Stopped")
+        case .countdown: return "Countdown"
+        case .running: return t("Läuft", "Running")
+        case .paused: return t("Pausiert", "Paused")
+        }
+    }
 }
 
 struct TreadmillStatus {

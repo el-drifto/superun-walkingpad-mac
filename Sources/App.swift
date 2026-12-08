@@ -3,6 +3,7 @@ import SwiftUI
 @main
 struct WalkingPadApp: App {
     @StateObject private var tm = TreadmillManager()
+    @AppStorage(AppLanguage.storageKey) private var language = "system"
 
     init() {
         UserDefaults.standard.register(defaults: ["verboseLog": false])
@@ -16,12 +17,12 @@ struct WalkingPadApp: App {
         }
         .menuBarExtraStyle(.window)
 
-        Window("Über WalkingPad", id: "about") {
+        Window(t("Über WalkingPad", "About WalkingPad"), id: "about") {
             AboutView()
         }
         .windowResizability(.contentSize)
 
-        Window("Laufband-Log", id: "log") {
+        Window(t("Laufband-Log", "Treadmill Log"), id: "log") {
             LogView().environmentObject(tm)
         }
     }
@@ -41,6 +42,7 @@ struct MenuBarLabel: View {
 struct ControlView: View {
     @EnvironmentObject var tm: TreadmillManager
     @Environment(\.openWindow) private var openWindow
+    @AppStorage(AppLanguage.storageKey) private var language = "system"
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -58,6 +60,7 @@ struct ControlView: View {
         }
         .padding(16)
         .frame(width: 320)
+        .id(language)
     }
 
     private var header: some View {
@@ -80,7 +83,7 @@ struct ControlView: View {
                 .monospacedDigit()
             Text(unit).foregroundStyle(.secondary)
             Spacer()
-            Text(tm.status.state.rawValue)
+            Text(tm.status.state.label)
                 .font(.callout.weight(.medium))
                 .padding(.horizontal, 10).padding(.vertical, 4)
                 .background(stateColor.opacity(0.18), in: Capsule())
@@ -98,9 +101,9 @@ struct ControlView: View {
 
     private var stats: some View {
         HStack {
-            stat("Zeit", tm.status.durationSec.map(timeString) ?? "–")
-            stat("Strecke", tm.status.distanceKm.map { String(format: "%.2f km", $0) } ?? "–")
-            stat("Schritte", tm.status.steps.map(String.init) ?? "–")
+            stat(t("Zeit", "Time"), tm.status.durationSec.map(timeString) ?? "–")
+            stat(t("Strecke", "Distance"), tm.status.distanceKm.map { String(format: "%.2f km", $0) } ?? "–")
+            stat(t("Schritte", "Steps"), tm.status.steps.map(String.init) ?? "–")
             stat("kcal", tm.status.calories.map(String.init) ?? "–")
         }
     }
@@ -119,7 +122,7 @@ struct ControlView: View {
             Button {
                 tm.toggleStartPause()
             } label: {
-                Label(running ? "Pause" : "Start", systemImage: running ? "pause.fill" : "play.fill")
+                Label(running ? t("Pause", "Pause") : t("Start", "Start"), systemImage: running ? "pause.fill" : "play.fill")
                     .frame(maxWidth: .infinity)
             }
             .keyboardShortcut(.space, modifiers: [])
@@ -130,7 +133,7 @@ struct ControlView: View {
             Button(role: .destructive) {
                 tm.stop()
             } label: {
-                Label("Stop", systemImage: "stop.fill").frame(maxWidth: .infinity)
+                Label(t("Stopp", "Stop"), systemImage: "stop.fill").frame(maxWidth: .infinity)
             }
             .keyboardShortcut("s", modifiers: [])
             .controlSize(.large)
@@ -141,7 +144,7 @@ struct ControlView: View {
     private var speedControls: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Text("Zielgeschwindigkeit").font(.caption).foregroundStyle(.secondary)
+                Text(t("Zielgeschwindigkeit", "Target speed")).font(.caption).foregroundStyle(.secondary)
                 Spacer()
                 Text("\(fmt(tm.targetSpeed)) \(unit)").font(.caption.monospacedDigit())
             }
@@ -172,13 +175,13 @@ struct ControlView: View {
     private var deviceList: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Text("Geräte").font(.caption).foregroundStyle(.secondary)
+                Text(t("Geräte", "Devices")).font(.caption).foregroundStyle(.secondary)
                 Spacer()
-                Button(tm.connection == .scanning ? "Suche …" : "Suchen") { tm.scan() }
+                Button(tm.connection == .scanning ? t("Suche …", "Searching …") : t("Suchen", "Search")) { tm.scan() }
                     .disabled(tm.connection == .scanning)
             }
             if tm.devices.isEmpty {
-                Text("Laufband einschalten und PitPat-App am Handy schließen.")
+                Text(t("Laufband einschalten und PitPat-App am Handy schließen.", "Turn on the treadmill and close the PitPat app on your phone."))
                     .font(.caption).foregroundStyle(.secondary)
             }
             ScrollView {
@@ -202,16 +205,45 @@ struct ControlView: View {
     }
 
     private var footer: some View {
-        HStack {
-            Button("Log") { openWindow(id: "log"); NSApp.activate(ignoringOtherApps: true) }
-            Button("Über") { openWindow(id: "about"); NSApp.activate(ignoringOtherApps: true) }
-            if tm.isConnected { Button("Trennen") { tm.disconnect() } }
-            Button("Gerät vergessen") { tm.forgetDevice() }
+        HStack(spacing: 14) {
+            Button(t("Über", "About")) { open("about") }
+                .buttonStyle(.link)
             Spacer()
-            Button("Beenden") { NSApp.terminate(nil) }
+            settingsMenu
+            Button(t("Beenden", "Quit")) { NSApp.terminate(nil) }
+                .buttonStyle(.link)
+                .keyboardShortcut("q")
         }
-        .buttonStyle(.link)
         .font(.caption)
+    }
+
+    private func open(_ id: String) {
+        openWindow(id: id)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    private var settingsMenu: some View {
+        Menu {
+            Picker(t("Sprache", "Language"), selection: $language) {
+                Text(t("Systemsprache", "System language")).tag(AppLanguage.system.rawValue)
+                Text("Deutsch").tag(AppLanguage.de.rawValue)
+                Text("English").tag(AppLanguage.en.rawValue)
+            }
+            .pickerStyle(.inline)
+            Divider()
+            Button(t("Log anzeigen", "Show log")) { open("log") }
+            Divider()
+            if tm.isConnected {
+                Button(t("Trennen", "Disconnect")) { tm.disconnect() }
+            }
+            Button(t("Gerät vergessen", "Forget device")) { tm.forgetDevice() }
+        } label: {
+            Image(systemName: "gearshape")
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help(t("Einstellungen", "Settings"))
     }
 
     private func timeString(_ s: Int) -> String {
@@ -220,6 +252,8 @@ struct ControlView: View {
 }
 
 struct AboutView: View {
+    @AppStorage(AppLanguage.storageKey) private var language = "system"
+
     private var version: String {
         let info = Bundle.main.infoDictionary
         let v = info?["CFBundleShortVersionString"] as? String ?? "–"
@@ -236,14 +270,14 @@ struct AboutView: View {
                 Text("WalkingPad").font(.title.weight(.semibold))
                 Text(version).font(.callout).foregroundStyle(.secondary)
             }
-            Text("Steuert Superun- und PitPat-Laufbänder per Bluetooth direkt aus der Menüleiste.")
+            Text(t("Steuert Superun- und PitPat-Laufbänder per Bluetooth direkt aus der Menüleiste.", "Controls Superun and PitPat walking pads over Bluetooth, right from the menu bar."))
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
 
             Divider()
 
             VStack(spacing: 6) {
-                Text("Entwickelt von Benjamin Szturmaj").font(.callout.weight(.medium))
+                Text(t("Entwickelt von Benjamin Szturmaj", "Developed by Benjamin Szturmaj")).font(.callout.weight(.medium))
                 Link("benjamin@szturmaj.de", destination: URL(string: "mailto:benjamin@szturmaj.de")!)
                 Link("www.szturmaj.de", destination: URL(string: "https://www.szturmaj.de")!)
             }
@@ -251,13 +285,13 @@ struct AboutView: View {
             Divider()
 
             VStack(spacing: 4) {
-                Text("Protokoll basiert auf der Arbeit von").font(.caption).foregroundStyle(.secondary)
+                Text(t("Protokoll basiert auf der Arbeit von", "Protocol based on the work of")).font(.caption).foregroundStyle(.secondary)
                 HStack(spacing: 10) {
                     Link("peteh/pacekeeper", destination: URL(string: "https://github.com/peteh/pacekeeper")!)
                     Link("hdxsfbr/walkingpad", destination: URL(string: "https://github.com/hdxsfbr/walkingpad")!)
                 }
                 .font(.caption)
-                Text("Lizenz: GPL-3.0 · Inoffizielles Projekt, nicht verbunden mit Superun, PitPat oder KingSmith.")
+                Text(t("Lizenz: GPL-3.0 · Inoffizielles Projekt, nicht verbunden mit Superun, PitPat oder KingSmith.", "License: GPL-3.0 · Unofficial project, not affiliated with Superun, PitPat or KingSmith."))
                     .font(.caption2).foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
@@ -266,19 +300,21 @@ struct AboutView: View {
         }
         .padding(24)
         .frame(width: 360)
+        .id(language)
     }
 }
 
 struct LogView: View {
     @EnvironmentObject var tm: TreadmillManager
     @AppStorage("verboseLog") private var verbose = false
+    @AppStorage(AppLanguage.storageKey) private var language = "system"
 
     var body: some View {
         VStack(alignment: .leading) {
             HStack {
-                Toggle("Alle Statuspakete loggen", isOn: $verbose)
+                Toggle(t("Alle Statuspakete loggen", "Log all status packets"), isOn: $verbose)
                 Spacer()
-                Button("Kopieren") {
+                Button(t("Kopieren", "Copy")) {
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(tm.logLines.joined(separator: "\n"), forType: .string)
                 }
