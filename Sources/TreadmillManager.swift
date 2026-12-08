@@ -36,6 +36,10 @@ final class TreadmillManager: NSObject, ObservableObject {
         didSet { UserDefaults.standard.set(targetSpeed, forKey: "targetSpeed") }
     }
     @Published var devices: [FoundDevice] = []
+    /// Three user-defined favorite speeds in km/h (nil = empty slot).
+    @Published var favorites: [Double?] = TreadmillManager.loadFavorites() {
+        didSet { UserDefaults.standard.set(favorites.map { $0 ?? -1 }, forKey: "favorites") }
+    }
     @Published var protocolName: String = "–"
     @Published var logLines: [String] = []
 
@@ -169,6 +173,30 @@ final class TreadmillManager: NSObject, ObservableObject {
     }
 
     /// Steps the target by `delta` in the given display unit and snaps to that unit's grid.
+    static let favoriteCount = 3
+
+    private static func loadFavorites() -> [Double?] {
+        let raw = UserDefaults.standard.array(forKey: "favorites") as? [Double] ?? []
+        return (0..<favoriteCount).map { i in i < raw.count && raw[i] > 0 ? raw[i] : nil }
+    }
+
+    /// Stores the current target speed in favorite slot `i`.
+    func saveFavorite(_ i: Int) {
+        guard favorites.indices.contains(i) else { return }
+        favorites[i] = (targetSpeed * 100).rounded() / 100
+        log("Favorite \(i + 1) = \(String(format: "%.2f", targetSpeed)) km/h")
+    }
+
+    func clearFavorite(_ i: Int) {
+        guard favorites.indices.contains(i) else { return }
+        favorites[i] = nil
+    }
+
+    func applyFavorite(_ i: Int) {
+        guard favorites.indices.contains(i), let v = favorites[i] else { return }
+        applySpeed(v)
+    }
+
     func changeSpeed(by delta: Double, unit: SpeedUnit) {
         let shown = unit.fromKmh(targetSpeed)
         let snapped = ((shown + delta) / abs(delta)).rounded() * abs(delta)

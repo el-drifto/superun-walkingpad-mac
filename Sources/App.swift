@@ -173,6 +173,51 @@ struct ControlView: View {
                         .frame(maxWidth: .infinity)
                 }
             }
+            favoritesRow
+        }
+    }
+
+    private var favoritesRow: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text(t("Meine Geschwindigkeiten", "My speeds")).font(.caption).foregroundStyle(.secondary)
+                Spacer()
+                Text(t("Rechtsklick = ändern", "Right-click to edit"))
+                    .font(.caption2).foregroundStyle(.tertiary)
+            }
+            HStack {
+                ForEach(0..<TreadmillManager.favoriteCount, id: \.self) { i in
+                    favoriteButton(i)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func favoriteButton(_ i: Int) -> some View {
+        let key = KeyEquivalent(Character(String(i + 1)))
+        if let v = tm.favorites[i] {
+            Button { tm.applyFavorite(i) } label: {
+                Label(fmt(u.fromKmh(v)), systemImage: "star.fill").frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.bordered)
+            .tint(.yellow)
+            .keyboardShortcut(key, modifiers: [])
+            .help(t("Auf \(fmt(u.fromKmh(v))) \(unit) stellen (Taste \(i + 1))",
+                    "Set to \(fmt(u.fromKmh(v))) \(unit) (key \(i + 1))"))
+            .contextMenu {
+                Button(t("Aktuelle Geschwindigkeit hier speichern (\(fmt(u.fromKmh(tm.targetSpeed))) \(unit))",
+                         "Save current speed here (\(fmt(u.fromKmh(tm.targetSpeed))) \(unit))")) { tm.saveFavorite(i) }
+                Button(t("Löschen", "Clear"), role: .destructive) { tm.clearFavorite(i) }
+            }
+        } else {
+            Button { tm.saveFavorite(i) } label: {
+                Label(t("Speichern", "Save"), systemImage: "plus").frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.bordered)
+            .foregroundStyle(.secondary)
+            .help(t("Aktuelle Zielgeschwindigkeit (\(fmt(u.fromKmh(tm.targetSpeed))) \(unit)) hier speichern",
+                    "Save the current target speed (\(fmt(u.fromKmh(tm.targetSpeed))) \(unit)) here"))
         }
     }
 

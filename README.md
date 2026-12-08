@@ -23,8 +23,9 @@
 
 - Lives in the menu bar and shows the current speed while you walk
 - Start / pause / stop, speed slider, ± buttons and presets (2–6 km/h or 1–3.5 mph)
+- Three slots for your own favorite speeds (keys **1 / 2 / 3**, right-click to save or clear)
 - Live stats: time, distance, steps, calories
-- Keyboard shortcuts in the popover: **Space** start/pause · **S** stop · **↑ / ↓** speed
+- Keyboard shortcuts in the popover: **Space** start/pause · **S** stop · **↑ / ↓** speed · **1 / 2 / 3** favorites
 - Finds the treadmill automatically and reconnects on launch
 - km/h or mph – automatic (mph for US/UK region settings) or chosen in the ⚙︎ menu
 - Settings (⚙︎) menu: language, units, open at login, log window with all sent/received packets, disconnect, forget device

@@ -60,6 +60,7 @@ macOS fragt: *„WalkingPad“ möchte Bluetooth verwenden.* → Klicke auf **Er
 | Start / Pause | Knopf **Start** oder **Leertaste** |
 | Stopp | Knopf **Stopp** oder Taste **S** |
 | Schneller / langsamer | **+ / −**, **Pfeiltasten ↑ ↓**, Schieberegler oder die Schnellwahl-Knöpfe |
+| Eigene Geschwindigkeiten | Unter **Meine Geschwindigkeiten**: auf **+ Speichern** klicken, um die aktuelle Zielgeschwindigkeit zu merken (3 Plätze). Danach Klick oder Taste **1 / 2 / 3** = diese Geschwindigkeit. **Rechtsklick** zum Überschreiben oder Löschen |
 | Einstellungen | **⚙︎ Zahnrad** unten: Sprache, km/h oder mph, Autostart |
 
 **Tipp:** Im Zahnrad **„Bei Anmeldung starten“** einschalten – dann ist die App nach jedem Mac-Neustart automatisch da.
@@ -131,6 +132,7 @@ macOS asks: *"WalkingPad" would like to use Bluetooth.* → Click **Allow**.
 | Start / pause | **Start** button or **Space** |
 | Stop | **Stop** button or **S** |
 | Faster / slower | **+ / −**, **arrow keys ↑ ↓**, slider or the preset buttons |
+| Your own speeds | Under **My speeds**: click **+ Save** to remember the current target speed (3 slots). Then click or press **1 / 2 / 3** to use it. **Right-click** to overwrite or clear |
 | Settings | **⚙︎ gear** at the bottom: language, km/h or mph, open at login |
 
 **Tip:** Turn on **"Open at login"** in the gear menu so the app is there after every restart.
