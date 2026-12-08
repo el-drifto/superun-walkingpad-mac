@@ -30,6 +30,7 @@
 - km/h or mph – automatic (mph for US/UK region settings) or chosen in the ⚙︎ menu
 - Settings (⚙︎) menu: language, units, open at login, log window with all sent/received packets, disconnect, forget device
 - About window with version, author and credits
+- VoiceOver support: labelled controls, spoken values with units, and announcements for countdown, start, pause, stop and reached speed
 - German and English UI – follows your macOS language (German for de-DE/AT/CH, English everywhere else), switchable in the ⚙︎ menu
 
 ## Supported treadmills
@@ -101,6 +102,7 @@ Sources/TreadmillManager.swift CoreBluetooth connection, state, logging
 Sources/Protocols.swift        PitPat FBA0 / FFFF and FTMS packet encoding & parsing
 Sources/L10n.swift             German / English texts and system language detection
 Sources/Units.swift            km/h ↔ mph display conversion
+Sources/Accessibility.swift    VoiceOver texts and announcements
 Resources/*.lproj              Localized Bluetooth permission prompt
 Assets/make_icon.swift         Generates the app icon
 build.sh                       Builds the .app bundle without Xcode

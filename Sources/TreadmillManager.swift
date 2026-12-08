@@ -30,7 +30,9 @@ struct FoundDevice: Identifiable, Equatable {
 }
 
 final class TreadmillManager: NSObject, ObservableObject {
-    @Published var connection: ConnectionState = .idle
+    @Published var connection: ConnectionState = .idle {
+        didSet { announceConnection(from: oldValue) }
+    }
     @Published var status = TreadmillStatus()
     @Published var targetSpeed: Double = (UserDefaults.standard.object(forKey: "targetSpeed") as? Double).map { max($0, 1.5) } ?? 3.0 {
         didSet { UserDefaults.standard.set(targetSpeed, forKey: "targetSpeed") }
@@ -56,6 +58,8 @@ final class TreadmillManager: NSObject, ObservableObject {
     /// Set when the user cancels during the countdown: the pad ignores pause there,
     /// so we send stop and stop again if the belt starts anyway.
     private var cancelRequestedAt: Date?
+    /// Announce via VoiceOver once the belt reaches the requested speed.
+    private var awaitingTargetAnnouncement = false
     private var userDisconnected = false
 
     private let logURL: URL = {
@@ -169,6 +173,7 @@ final class TreadmillManager: NSObject, ObservableObject {
         targetSpeed = v
         guard let proto, status.state == .running else { return }
         log("Speed → \(String(format: "%.2f", v)) km/h")
+        awaitingTargetAnnouncement = true
         send(proto.setSpeed(v))
     }
 
@@ -195,6 +200,41 @@ final class TreadmillManager: NSObject, ObservableObject {
     func applyFavorite(_ i: Int) {
         guard favorites.indices.contains(i), let v = favorites[i] else { return }
         applySpeed(v)
+    }
+
+    // MARK: VoiceOver announcements
+
+    private func announceState(_ state: BeltState, from prev: BeltState) {
+        guard prev != .unknown else { return }   // no announcement for the first status after connecting
+        switch state {
+        case .countdown:
+            Speech.announce(t("Countdown. Das Band startet gleich.", "Countdown. The belt is about to start."))
+        case .running:
+            awaitingTargetAnnouncement = true
+            Speech.announce(t("Band läuft. Ziel", "Belt running. Target") + " " + Speech.speed(kmh: targetSpeed))
+        case .paused:
+            awaitingTargetAnnouncement = false
+            Speech.announce(t("Pausiert", "Paused"))
+        case .stopped:
+            awaitingTargetAnnouncement = false
+            Speech.announce(t("Gestoppt", "Stopped"))
+        case .unknown:
+            break
+        }
+    }
+
+    private func announceConnection(from old: ConnectionState) {
+        guard old != connection else { return }
+        switch connection {
+        case .connected(let name):
+            Speech.announce(t("Verbunden mit", "Connected to") + " " + name)
+        case .idle where { if case .connected = old { return true }; return false }():
+            Speech.announce(t("Verbindung zum Laufband getrennt", "Disconnected from treadmill"))
+        case .unauthorized, .bluetoothOff:
+            Speech.announce(connection.label)
+        default:
+            break
+        }
     }
 
     func changeSpeed(by delta: Double, unit: SpeedUnit) {
@@ -255,7 +295,14 @@ final class TreadmillManager: NSObject, ObservableObject {
         }
         let prev = status.state
         status = st
-        if prev != st.state { log("Status: \(st.state.rawValue)") }
+        if prev != st.state {
+            log("Status: \(st.state.rawValue)")
+            announceState(st.state, from: prev)
+        }
+        if awaitingTargetAnnouncement, st.state == .running, abs(st.speed - targetSpeed) < 0.06 {
+            awaitingTargetAnnouncement = false
+            Speech.announce(Speech.speed(kmh: st.speed) + " " + t("erreicht", "reached"))
+        }
         if let t0 = cancelRequestedAt {
             if st.state == .stopped || Date().timeIntervalSince(t0) > 10 {
                 cancelRequestedAt = nil

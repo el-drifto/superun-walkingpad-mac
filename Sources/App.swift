@@ -33,11 +33,21 @@ struct MenuBarLabel: View {
     @EnvironmentObject var tm: TreadmillManager
     @AppStorage(SpeedUnit.storageKey) private var speedUnit = "auto"
     var body: some View {
-        if tm.status.state == .running {
-            Text("🚶 \(fmt(SpeedUnit.effective.fromKmh(tm.status.speed)))")
-        } else {
-            Image(systemName: tm.isConnected ? "figure.walk" : "figure.walk.motion.trianglebadge.exclamationmark")
+        Group {
+            if tm.status.state == .running {
+                Text("🚶 \(fmt(SpeedUnit.effective.fromKmh(tm.status.speed)))")
+            } else {
+                Image(systemName: tm.isConnected ? "figure.walk" : "figure.walk.motion.trianglebadge.exclamationmark")
+            }
         }
+        .accessibilityLabel(accessibilityText)
+    }
+
+    private var accessibilityText: String {
+        if tm.status.state == .running {
+            return "WalkingPad, " + t("läuft mit", "running at") + " " + Speech.speed(kmh: tm.status.speed)
+        }
+        return "WalkingPad, " + (tm.isConnected ? tm.status.state.label : tm.connection.label)
     }
 }
 
@@ -71,6 +81,7 @@ struct ControlView: View {
     private var header: some View {
         HStack {
             Circle().fill(tm.isConnected ? Color.green : Color.orange).frame(width: 8, height: 8)
+                .accessibilityHidden(true)
             Text(tm.connection.label).font(.subheadline)
             Spacer()
             if tm.isConnected {
@@ -94,6 +105,9 @@ struct ControlView: View {
                 .background(stateColor.opacity(0.18), in: Capsule())
                 .foregroundStyle(stateColor)
         }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(t("Aktuelle Geschwindigkeit", "Current speed") + " " + Speech.speed(kmh: tm.status.speed)
+                            + ", " + tm.status.state.label)
     }
 
     private var stateColor: Color {
@@ -106,19 +120,26 @@ struct ControlView: View {
 
     private var stats: some View {
         HStack {
-            stat(t("Zeit", "Time"), tm.status.durationSec.map(timeString) ?? "–")
-            stat(t("Strecke", "Distance"), tm.status.distanceKm.map { String(format: "%.2f %@", u.fromKmh($0), u.distanceLabel) } ?? "–")
-            stat(t("Schritte", "Steps"), tm.status.steps.map(String.init) ?? "–")
-            stat("kcal", tm.status.calories.map(String.init) ?? "–")
+            stat(t("Zeit", "Time"), tm.status.durationSec.map(timeString) ?? "–",
+                 spoken: tm.status.durationSec.map(Speech.duration))
+            stat(t("Strecke", "Distance"), tm.status.distanceKm.map { String(format: "%.2f %@", u.fromKmh($0), u.distanceLabel) } ?? "–",
+                 spoken: tm.status.distanceKm.map { Speech.distance(km: $0) })
+            stat(t("Schritte", "Steps"), tm.status.steps.map(String.init) ?? "–",
+                 spoken: tm.status.steps.map(String.init))
+            stat("kcal", tm.status.calories.map(String.init) ?? "–",
+                 spoken: tm.status.calories.map { "\($0) " + t("Kilokalorien", "kilocalories") })
         }
     }
 
-    private func stat(_ title: String, _ value: String) -> some View {
+    private func stat(_ title: String, _ value: String, spoken: String?) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(title).font(.caption2).foregroundStyle(.secondary)
             Text(value).font(.callout.monospacedDigit())
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(title == "kcal" ? t("Kalorien", "Calories") : title)
+        .accessibilityValue(spoken ?? t("keine Daten", "no data"))
     }
 
     private var controls: some View {
@@ -152,22 +173,41 @@ struct ControlView: View {
                 Spacer()
                 Text("\(fmt(u.fromKmh(tm.targetSpeed))) \(unit)").font(.caption.monospacedDigit())
             }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(t("Zielgeschwindigkeit", "Target speed"))
+            .accessibilityValue(Speech.speed(kmh: tm.targetSpeed))
             HStack {
                 Button { tm.changeSpeed(by: -u.step, unit: u) } label: { Image(systemName: "minus") }
                     .keyboardShortcut(.downArrow, modifiers: [])
+                    .accessibilityLabel(t("Langsamer", "Slower"))
+                    .accessibilityHint(t("Verringert die Geschwindigkeit um \(Speech.number(u.step, digits: 2)). Taste Pfeil nach unten.",
+                                         "Decreases the speed by \(Speech.number(u.step, digits: 2)). Down arrow key."))
                 Slider(value: Binding(get: { u.fromKmh(tm.targetSpeed) },
                                       set: { tm.targetSpeed = u.toKmh(($0 * 10).rounded() / 10) }),
                        in: u.fromKmh(tm.minSpeed)...u.fromKmh(tm.maxSpeed)) { editing in
                     if !editing { tm.applySpeed(tm.targetSpeed) }
                 }
+                .accessibilityLabel(t("Zielgeschwindigkeit", "Target speed"))
+                .accessibilityValue(Speech.speed(kmh: tm.targetSpeed))
+                .accessibilityAdjustableAction { direction in
+                    switch direction {
+                    case .increment: tm.changeSpeed(by: u.step, unit: u)
+                    case .decrement: tm.changeSpeed(by: -u.step, unit: u)
+                    @unknown default: break
+                    }
+                }
                 Button { tm.changeSpeed(by: u.step, unit: u) } label: { Image(systemName: "plus") }
                     .keyboardShortcut(.upArrow, modifiers: [])
+                    .accessibilityLabel(t("Schneller", "Faster"))
+                    .accessibilityHint(t("Erhöht die Geschwindigkeit um \(Speech.number(u.step, digits: 2)). Taste Pfeil nach oben.",
+                                         "Increases the speed by \(Speech.number(u.step, digits: 2)). Up arrow key."))
             }
             HStack {
                 ForEach(presets, id: \.self) { v in
                     Button(fmt(v)) { tm.applySpeed(u.toKmh(v)) }
                         .buttonStyle(.bordered)
                         .frame(maxWidth: .infinity)
+                        .accessibilityLabel(Speech.speed(kmh: u.toKmh(v)))
                 }
             }
             favoritesRow
@@ -181,6 +221,7 @@ struct ControlView: View {
                 Spacer()
                 Text(t("Rechtsklick = ändern", "Right-click to edit"))
                     .font(.caption2).foregroundStyle(.tertiary)
+                    .accessibilityHidden(true)
             }
             HStack {
                 ForEach(0..<TreadmillManager.favoriteCount, id: \.self) { i in
@@ -210,6 +251,13 @@ struct ControlView: View {
                          "Save current speed here (\(fmt(u.fromKmh(tm.targetSpeed))) \(unit))")) { tm.saveFavorite(i) }
                 Button(t("Löschen", "Clear"), role: .destructive) { tm.clearFavorite(i) }
             }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(t("Favorit \(i + 1)", "Favorite \(i + 1)") + ": " + Speech.speed(kmh: v))
+            .accessibilityHint(t("Stellt diese Geschwindigkeit ein. Taste \(i + 1).", "Sets this speed. Key \(i + 1)."))
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction { tm.applyFavorite(i) }
+            .accessibilityAction(named: t("Aktuelle Geschwindigkeit hier speichern", "Save current speed here")) { tm.saveFavorite(i) }
+            .accessibilityAction(named: t("Löschen", "Clear")) { tm.clearFavorite(i) }
         } else {
             Button { tm.saveFavorite(i) } label: {
                 HStack(spacing: 3) {
@@ -225,6 +273,9 @@ struct ControlView: View {
             .foregroundStyle(.secondary)
             .help(t("Aktuelle Zielgeschwindigkeit (\(fmt(u.fromKmh(tm.targetSpeed))) \(unit)) hier speichern",
                     "Save the current target speed (\(fmt(u.fromKmh(tm.targetSpeed))) \(unit)) here"))
+            .accessibilityLabel(t("Favorit \(i + 1), leer", "Favorite \(i + 1), empty"))
+            .accessibilityHint(t("Speichert die aktuelle Zielgeschwindigkeit, \(Speech.speed(kmh: tm.targetSpeed)).",
+                                 "Saves the current target speed, \(Speech.speed(kmh: tm.targetSpeed))."))
         }
     }
 
@@ -264,6 +315,8 @@ struct ControlView: View {
                         }
                         .buttonStyle(.plain)
                         .padding(.vertical, 3)
+                        .accessibilityLabel(d.name + (d.likely ? ", " + t("vermutlich dein Laufband", "probably your treadmill") : ""))
+                        .accessibilityHint(t("Verbinden", "Connect"))
                     }
                 }
             }
@@ -344,7 +397,9 @@ struct ControlView: View {
             Button(t("Gerät vergessen", "Forget device")) { tm.forgetDevice() }
         } label: {
             Image(systemName: "gearshape")
+                .accessibilityLabel(t("Einstellungen", "Settings"))
         }
+        .accessibilityLabel(t("Einstellungen", "Settings"))
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
         .fixedSize()
