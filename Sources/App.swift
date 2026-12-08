@@ -1,3 +1,4 @@
+import ServiceManagement
 import SwiftUI
 
 @main
@@ -179,6 +180,13 @@ struct ControlView: View {
 
     private var deviceList: some View {
         VStack(alignment: .leading, spacing: 6) {
+            if tm.connection == .unauthorized {
+                bluetoothHelp
+            } else if tm.connection == .bluetoothOff {
+                Text(t("Bitte Bluetooth am Mac einschalten (Kontrollzentrum oben rechts).",
+                       "Please turn on Bluetooth on your Mac (Control Center, top right)."))
+                    .font(.caption).foregroundStyle(.orange)
+            }
             HStack {
                 Text(t("Geräte", "Devices")).font(.caption).foregroundStyle(.secondary)
                 Spacer()
@@ -222,6 +230,23 @@ struct ControlView: View {
         .font(.caption)
     }
 
+    private var bluetoothHelp: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(t("WalkingPad braucht Zugriff auf Bluetooth, um das Laufband zu finden.",
+                   "WalkingPad needs Bluetooth access to find your treadmill."))
+                .font(.callout)
+            Text(t("Öffne die Einstellungen und schalte WalkingPad ein. Danach die App neu starten.",
+                   "Open Settings and switch WalkingPad on. Then restart the app."))
+                .font(.caption).foregroundStyle(.secondary)
+            Button(t("Bluetooth-Einstellungen öffnen", "Open Bluetooth settings")) {
+                NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Bluetooth")!)
+            }
+            .buttonStyle(.borderedProminent)
+        }
+        .padding(10)
+        .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
+    }
+
     private func open(_ id: String) {
         openWindow(id: id)
         NSApp.activate(ignoringOtherApps: true)
@@ -244,7 +269,20 @@ struct ControlView: View {
             }
             .pickerStyle(.inline)
             Divider()
+            Toggle(t("Bei Anmeldung starten", "Open at login"), isOn: Binding(
+                get: { SMAppService.mainApp.status == .enabled },
+                set: { on in
+                    do {
+                        if on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
+                    } catch {
+                        tm.log("Login item error: \(error.localizedDescription)")
+                    }
+                }))
+            Divider()
             Button(t("Log anzeigen", "Show log")) { open("log") }
+            Button(t("Anleitung & Hilfe", "Guide & help")) {
+                NSWorkspace.shared.open(URL(string: "https://github.com/el-drifto/superun-walkingpad-mac/blob/main/INSTALL.md")!)
+            }
             Divider()
             if tm.isConnected {
                 Button(t("Trennen", "Disconnect")) { tm.disconnect() }

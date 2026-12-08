@@ -1,20 +1,31 @@
 #!/bin/bash
 # Builds WalkingPad.app (menu bar app) without Xcode.
+# Universal binary (Apple Silicon + Intel), ad-hoc signed.
+#   ./build.sh                 -> build/WalkingPad.app
+#   VERSION=1.1.0 ./build.sh   -> sets the version shown in "About"
 set -euo pipefail
 cd "$(dirname "$0")"
 
+VERSION="${VERSION:-1.0.0}"
+BUILD="${BUILD:-$(git rev-list --count HEAD 2>/dev/null || echo 1)}"
 APP="build/WalkingPad.app"
-rm -rf "$APP"
-mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+OBJ="build/obj"
 
-swiftc -O -swift-version 5 -parse-as-library \
-  -target "$(uname -m)-apple-macosx14.0" \
-  Sources/*.swift -o "$APP/Contents/MacOS/WalkingPad"
+rm -rf "$APP" "$OBJ"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$OBJ"
+
+for ARCH in arm64 x86_64; do
+  swiftc -O -swift-version 5 -parse-as-library \
+    -target "$ARCH-apple-macosx14.0" \
+    Sources/*.swift -o "$OBJ/WalkingPad-$ARCH"
+done
+lipo -create "$OBJ/WalkingPad-arm64" "$OBJ/WalkingPad-x86_64" -output "$APP/Contents/MacOS/WalkingPad"
+rm -rf "$OBJ"
 
 cp Assets/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 cp -R Resources/en.lproj Resources/de.lproj "$APP/Contents/Resources/"
 
-cat > "$APP/Contents/Info.plist" <<'PLIST'
+cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -23,14 +34,16 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
   <key>CFBundleLocalizations</key><array><string>en</string><string>de</string></array>
   <key>CFBundleName</key><string>WalkingPad</string>
   <key>CFBundleDisplayName</key><string>WalkingPad</string>
-  <key>CFBundleIdentifier</key><string>local.walkingpad.controller</string>
+  <key>CFBundleIdentifier</key><string>de.szturmaj.walkingpad</string>
   <key>CFBundleExecutable</key><string>WalkingPad</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>
-  <key>CFBundleShortVersionString</key><string>1.0</string>
-  <key>CFBundleVersion</key><string>1</string>
+  <key>CFBundleShortVersionString</key><string>${VERSION}</string>
+  <key>CFBundleVersion</key><string>${BUILD}</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
+  <key>LSApplicationCategoryType</key><string>public.app-category.healthcare-fitness</string>
   <key>LSUIElement</key><true/>
+  <key>NSHumanReadableCopyright</key><string>© 2026 Benjamin Szturmaj · GPL-3.0</string>
   <key>NSBluetoothAlwaysUsageDescription</key>
   <string>WalkingPad connects to your treadmill over Bluetooth to control it.</string>
 </dict>
@@ -38,4 +51,4 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 PLIST
 
 codesign --force --sign - "$APP"
-echo "Built $APP"
+echo "Built $APP (version $VERSION, build $BUILD)"

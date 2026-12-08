@@ -9,6 +9,14 @@
   No phone, no PitPat app – start, pause, stop and change speed right from your Mac.
 </p>
 
+<p align="center">
+  <a href="https://github.com/el-drifto/superun-walkingpad-mac/releases/latest/download/WalkingPad.dmg"><b>⬇️ Download WalkingPad.dmg</b></a>
+  &nbsp;·&nbsp;
+  <a href="INSTALL.md">📖 Installation guide (English / Deutsch)</a>
+</p>
+
+<p align="center"><sub>Free · macOS 14+ · Apple Silicon & Intel · No GitHub account needed</sub></p>
+
 ---
 
 ## Features
@@ -19,7 +27,7 @@
 - Keyboard shortcuts in the popover: **Space** start/pause · **S** stop · **↑ / ↓** speed
 - Finds the treadmill automatically and reconnects on launch
 - km/h or mph – automatic (mph for US/UK region settings) or chosen in the ⚙︎ menu
-- Settings (⚙︎) menu: language, units, log window with all sent/received packets, disconnect, forget device
+- Settings (⚙︎) menu: language, units, open at login, log window with all sent/received packets, disconnect, forget device
 - About window with version, author and credits
 - German and English UI – follows your macOS language (German for de-DE/AT/CH, English everywhere else), switchable in the ⚙︎ menu
 
@@ -36,20 +44,22 @@ If your treadmill works (or doesn't), please open an issue and attach the log (m
 
 ## Install
 
-Requirements: macOS 14 or later, Xcode Command Line Tools (`xcode-select --install`).
+1. Download **[WalkingPad.dmg](https://github.com/el-drifto/superun-walkingpad-mac/releases/latest/download/WalkingPad.dmg)** and drag the app into *Applications*.
+2. On first launch macOS blocks the app once, because it is not from the App Store. Go to *System Settings → Privacy & Security* and click **Open Anyway**.
+3. Allow Bluetooth, turn on the treadmill and **close the PitPat app on your phone**. Click the 🚶 icon in the menu bar.
+
+Step-by-step guide with troubleshooting: **[INSTALL.md](INSTALL.md)** (English / Deutsch).
+
+### Build from source
+
+Requires the Xcode Command Line Tools (`xcode-select --install`).
 
 ```bash
 git clone https://github.com/el-drifto/superun-walkingpad-mac.git
 cd superun-walkingpad-mac
-./build.sh
-open build/WalkingPad.app
+./build.sh            # -> build/WalkingPad.app (universal)
+./release.sh 1.0.0    # -> build/WalkingPad.dmg
 ```
-
-1. Allow Bluetooth access when macOS asks.
-2. Turn on the treadmill and **close the PitPat app on your phone** – the treadmill only accepts one Bluetooth connection at a time.
-3. The app connects automatically. Click the 🚶 icon in the menu bar.
-
-To keep it: move `build/WalkingPad.app` to `/Applications` and add it under *System Settings → General → Login Items*.
 
 ## Protocol (PitPat `FBA0`)
 
