@@ -133,9 +133,7 @@ struct ControlView: View {
                     .frame(maxWidth: .infinity)
             }
             .keyboardShortcut(.space, modifiers: [])
-            .controlSize(.large)
-            .buttonStyle(.borderedProminent)
-            .tint(running ? .orange : .green)
+            .buttonStyle(SolidButtonStyle(fill: tm.status.state == .countdown ? .cancelSlate : running ? .pauseOrange : .startGreen))
 
             Button(role: .destructive) {
                 tm.stop()
@@ -143,8 +141,7 @@ struct ControlView: View {
                 Label(t("Stopp", "Stop"), systemImage: "stop.fill").frame(maxWidth: .infinity)
             }
             .keyboardShortcut("s", modifiers: [])
-            .controlSize(.large)
-            .buttonStyle(.bordered)
+            .buttonStyle(OutlineButtonStyle())
         }
     }
 
@@ -198,10 +195,13 @@ struct ControlView: View {
         let key = KeyEquivalent(Character(String(i + 1)))
         if let v = tm.favorites[i] {
             Button { tm.applyFavorite(i) } label: {
-                Label(fmt(u.fromKmh(v)), systemImage: "star.fill").frame(maxWidth: .infinity)
+                HStack(spacing: 4) {
+                    Image(systemName: "star.fill").foregroundStyle(Color.favoriteStar)
+                    Text(fmt(u.fromKmh(v))).foregroundStyle(.primary)
+                }
+                .frame(maxWidth: .infinity)
             }
             .buttonStyle(.bordered)
-            .tint(.yellow)
             .keyboardShortcut(key, modifiers: [])
             .help(t("Auf \(fmt(u.fromKmh(v))) \(unit) stellen (Taste \(i + 1))",
                     "Set to \(fmt(u.fromKmh(v))) \(unit) (key \(i + 1))"))
@@ -212,7 +212,14 @@ struct ControlView: View {
             }
         } else {
             Button { tm.saveFavorite(i) } label: {
-                Label(t("Speichern", "Save"), systemImage: "plus").frame(maxWidth: .infinity)
+                HStack(spacing: 3) {
+                    Image(systemName: "plus").imageScale(.small)
+                    Text(t("Speichern", "Save"))
+                }
+                .font(.callout)
+                .lineLimit(1)
+                .fixedSize()
+                .frame(maxWidth: .infinity)
             }
             .buttonStyle(.bordered)
             .foregroundStyle(.secondary)
@@ -430,5 +437,42 @@ struct LogView: View {
         }
         .padding()
         .frame(minWidth: 600, minHeight: 400)
+    }
+}
+
+// MARK: - Button styles with fixed, high-contrast colors (readable in light and dark mode)
+
+extension Color {
+    static let startGreen = Color(red: 0x15 / 255, green: 0x80 / 255, blue: 0x3D / 255)
+    static let pauseOrange = Color(red: 0xC2 / 255, green: 0x41 / 255, blue: 0x0C / 255)
+    static let cancelSlate = Color(red: 0x64 / 255, green: 0x74 / 255, blue: 0x8B / 255)
+    static let favoriteStar = Color(red: 0xE0 / 255, green: 0x9F / 255, blue: 0x00 / 255)
+}
+
+/// Filled button: white bold text on a solid color.
+struct SolidButtonStyle: ButtonStyle {
+    let fill: Color
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.body.weight(.semibold))
+            .foregroundStyle(.white)
+            .padding(.vertical, 9)
+            .frame(maxWidth: .infinity)
+            .background(fill.opacity(configuration.isPressed ? 0.8 : 1), in: RoundedRectangle(cornerRadius: 9))
+            .contentShape(RoundedRectangle(cornerRadius: 9))
+    }
+}
+
+/// Secondary button: primary text on a subtle fill with an outline.
+struct OutlineButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.body.weight(.semibold))
+            .foregroundStyle(.primary)
+            .padding(.vertical, 9)
+            .frame(maxWidth: .infinity)
+            .background(Color.primary.opacity(configuration.isPressed ? 0.16 : 0.08), in: RoundedRectangle(cornerRadius: 9))
+            .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(Color.primary.opacity(0.25)))
+            .contentShape(RoundedRectangle(cornerRadius: 9))
     }
 }
