@@ -19,6 +19,7 @@
 - Keyboard shortcuts in the popover: **Space** start/pause · **S** stop · **↑ / ↓** speed
 - Finds the treadmill automatically and reconnects on launch
 - Log window with all sent and received packets (handy for adding new models)
+- About window with version, author and credits
 
 ## Supported treadmills
 
@@ -89,6 +90,10 @@ build.sh                       Builds the .app bundle without Xcode
 
 Logs are written to `~/Library/Logs/WalkingPadController.log`.
 
+## Author
+
+**Benjamin Szturmaj** – [benjamin@szturmaj.de](mailto:benjamin@szturmaj.de) · [www.szturmaj.de](https://www.szturmaj.de)
+
 ## Credits
 
 The protocol is based on the reverse-engineering work of
@@ -101,4 +106,4 @@ Unofficial project, not affiliated with Superun, PitPat or KingSmith. A treadmil
 
 ## License
 
-[GPL-3.0](LICENSE)
+Copyright © 2026 Benjamin Szturmaj. Licensed under [GPL-3.0](LICENSE).
