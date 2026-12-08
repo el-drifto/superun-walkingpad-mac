@@ -1,0 +1,339 @@
+import CoreBluetooth
+import Foundation
+import SwiftUI
+
+enum ConnectionState: Equatable {
+    case bluetoothOff
+    case unauthorized
+    case idle
+    case scanning
+    case connecting(String)
+    case connected(String)
+
+    var label: String {
+        switch self {
+        case .bluetoothOff: return "Bluetooth ist aus"
+        case .unauthorized: return "Keine Bluetooth-Berechtigung"
+        case .idle: return "Nicht verbunden"
+        case .scanning: return "Suche Laufband …"
+        case .connecting(let n): return "Verbinde mit \(n) …"
+        case .connected(let n): return "Verbunden: \(n)"
+        }
+    }
+}
+
+struct FoundDevice: Identifiable, Equatable {
+    let id: UUID
+    let name: String
+    let rssi: Int
+    let likely: Bool
+}
+
+final class TreadmillManager: NSObject, ObservableObject {
+    @Published var connection: ConnectionState = .idle
+    @Published var status = TreadmillStatus()
+    @Published var targetSpeed: Double = (UserDefaults.standard.object(forKey: "targetSpeed") as? Double).map { max($0, 1.5) } ?? 3.0 {
+        didSet { UserDefaults.standard.set(targetSpeed, forKey: "targetSpeed") }
+    }
+    @Published var devices: [FoundDevice] = []
+    @Published var protocolName: String = "–"
+    @Published var logLines: [String] = []
+
+    let minSpeed = 1.5   // BA10-B belt does not go below 1.5 km/h (verified)
+    var maxSpeed: Double { status.maxSpeed ?? 6.0 }
+
+    private var central: CBCentralManager!
+    private var peripheral: CBPeripheral?
+    private var peripherals: [UUID: CBPeripheral] = [:]
+    private var proto: TreadmillProtocol?
+    private var writeChar: CBCharacteristic?
+    private var keepaliveTimer: Timer?
+    private var pendingSpeedAfterStart: Double?
+    private var userDisconnected = false
+
+    private let logURL: URL = {
+        let dir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs")
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir.appendingPathComponent("WalkingPadController.log")
+    }()
+
+    private static let nameHints = ["pitpat", "superun", "walk", "ba10", "treadmill", "ks-", "fs-"]
+    private static let serviceHints = ["FBA0", "FFFF", "1826"].map { CBUUID(string: $0) }
+
+    private var savedDeviceID: UUID? {
+        get { UserDefaults.standard.string(forKey: "deviceID").flatMap(UUID.init) }
+        set { UserDefaults.standard.set(newValue?.uuidString, forKey: "deviceID") }
+    }
+
+    override init() {
+        super.init()
+        log("App gestartet")
+        central = CBCentralManager(delegate: self, queue: .main)
+    }
+
+    // MARK: Logging
+
+    func log(_ msg: String) {
+        let ts = ISO8601DateFormatter().string(from: Date())
+        let line = "\(ts) \(msg)"
+        logLines.append(line)
+        if logLines.count > 300 { logLines.removeFirst(logLines.count - 300) }
+        if let h = try? FileHandle(forWritingTo: logURL) {
+            h.seekToEndOfFile(); h.write((line + "\n").data(using: .utf8)!); try? h.close()
+        } else {
+            try? (line + "\n").write(to: logURL, atomically: true, encoding: .utf8)
+        }
+    }
+
+    // MARK: Public API
+
+    func scan() {
+        guard central.state == .poweredOn else { return }
+        devices = []
+        connection = .scanning
+        log("Scan gestartet")
+        central.scanForPeripherals(withServices: nil, options: [CBCentralManagerScanOptionAllowDuplicatesKey: false])
+        DispatchQueue.main.asyncAfter(deadline: .now() + 15) { [weak self] in
+            guard let self, self.connection == .scanning else { return }
+            self.central.stopScan()
+            self.connection = .idle
+            self.log("Scan beendet, \(self.devices.count) Geräte")
+        }
+    }
+
+    func connect(_ id: UUID) {
+        guard let p = peripherals[id] ?? central.retrievePeripherals(withIdentifiers: [id]).first else { return }
+        central.stopScan()
+        userDisconnected = false
+        peripheral = p
+        p.delegate = self
+        connection = .connecting(UserDefaults.standard.string(forKey: "deviceName") ?? p.name ?? "Laufband")
+        log("Verbinde mit \(p.name ?? "?") \(id)")
+        central.connect(p)
+    }
+
+    func disconnect() {
+        userDisconnected = true
+        if let p = peripheral { central.cancelPeripheralConnection(p) }
+    }
+
+    func forgetDevice() {
+        disconnect()
+        savedDeviceID = nil
+    }
+
+    var isConnected: Bool { if case .connected = connection { return true }; return false }
+
+    func start() {
+        guard let proto else { return }
+        log("▶︎ Start (Ziel \(fmt(targetSpeed)) km/h)")
+        pendingSpeedAfterStart = targetSpeed
+        send(proto.start(speedKmh: targetSpeed))
+    }
+
+    func pause() {
+        guard let proto else { return }
+        log("⏸ Pause")
+        pendingSpeedAfterStart = nil
+        send(proto.pause(currentKmh: status.speed))
+    }
+
+    func stop() {
+        guard let proto else { return }
+        log("⏹ Stop")
+        pendingSpeedAfterStart = nil
+        send(proto.stop())
+    }
+
+    func applySpeed(_ kmh: Double) {
+        let v = (min(max(kmh, minSpeed), maxSpeed) * 10).rounded() / 10
+        targetSpeed = v
+        guard let proto, status.state == .running else { return }
+        log("Geschwindigkeit → \(fmt(v)) km/h")
+        send(proto.setSpeed(v))
+    }
+
+    func changeSpeed(by delta: Double) { applySpeed(targetSpeed + delta) }
+
+    func toggleStartPause() {
+        status.state == .running || status.state == .countdown ? pause() : start()
+    }
+
+    // MARK: Internals
+
+    private func send(_ packets: [Data]) {
+        guard let p = peripheral, let c = writeChar, let proto else {
+            log("Senden nicht möglich – nicht verbunden")
+            return
+        }
+        var type = proto.writeType
+        if type == .withoutResponse && !c.properties.contains(.writeWithoutResponse) { type = .withResponse }
+        if type == .withResponse && !c.properties.contains(.write) { type = .withoutResponse }
+        for (i, pkt) in packets.enumerated() {
+            DispatchQueue.main.asyncAfter(deadline: .now() + Double(i) * 0.15) { [weak self] in
+                p.writeValue(pkt, for: c, type: type)
+                self?.log("→ \(pkt.hex)")
+            }
+        }
+    }
+
+    private func startKeepalive() {
+        keepaliveTimer?.invalidate()
+        guard let interval = proto?.keepaliveInterval else { return }
+        keepaliveTimer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
+            guard let self, let p = self.peripheral, let c = self.writeChar, let ka = self.proto?.keepalive() else { return }
+            p.writeValue(ka, for: c, type: .withoutResponse)
+        }
+    }
+
+    private func resetConnection() {
+        keepaliveTimer?.invalidate()
+        keepaliveTimer = nil
+        writeChar = nil
+        proto = nil
+        protocolName = "–"
+        status = TreadmillStatus()
+    }
+
+    private func handleStatus(_ st: TreadmillStatus) {
+        let prev = status.state
+        status = st
+        if prev != st.state { log("Status: \(st.state.rawValue)") }
+        if st.state == .running, let pending = pendingSpeedAfterStart {
+            pendingSpeedAfterStart = nil
+            if abs(st.targetSpeed - pending) > 0.05, let proto {
+                log("Setze Startgeschwindigkeit \(fmt(pending)) km/h")
+                send(proto.setSpeed(pending))
+            }
+        }
+    }
+}
+
+// MARK: - CBCentralManagerDelegate
+
+extension TreadmillManager: CBCentralManagerDelegate {
+    func centralManagerDidUpdateState(_ central: CBCentralManager) {
+        log("Bluetooth-Status: \(central.state.rawValue)")
+        switch central.state {
+        case .poweredOn:
+            connection = .idle
+            if let id = savedDeviceID, central.retrievePeripherals(withIdentifiers: [id]).first != nil {
+                connect(id)
+            } else {
+                scan()
+            }
+        case .unauthorized: connection = .unauthorized
+        default:
+            connection = .bluetoothOff
+            resetConnection()
+        }
+    }
+
+    func centralManager(_ central: CBCentralManager, didDiscover p: CBPeripheral,
+                        advertisementData adv: [String: Any], rssi RSSI: NSNumber) {
+        let name = (adv[CBAdvertisementDataLocalNameKey] as? String) ?? p.name ?? ""
+        let services = (adv[CBAdvertisementDataServiceUUIDsKey] as? [CBUUID]) ?? []
+        let likely = Self.nameHints.contains { name.lowercased().contains($0) }
+            || services.contains { Self.serviceHints.contains($0) }
+        guard !name.isEmpty || likely else { return }
+        peripherals[p.identifier] = p
+        if !devices.contains(where: { $0.id == p.identifier }) {
+            devices.append(FoundDevice(id: p.identifier, name: name.isEmpty ? "Unbekannt" : name, rssi: RSSI.intValue, likely: likely))
+            devices.sort { ($0.likely ? 1 : 0, $0.rssi) > ($1.likely ? 1 : 0, $1.rssi) }
+            log("Gefunden: \(name) rssi=\(RSSI) services=\(services.map(\.uuidString)) \(likely ? "★" : "")")
+        }
+        // Auto-connect to the first obvious match
+        if likely, savedDeviceID == nil, connection == .scanning {
+            connect(p.identifier)
+        }
+    }
+
+    func centralManager(_ central: CBCentralManager, didConnect p: CBPeripheral) {
+        log("Verbunden, lese Services …")
+        p.discoverServices(nil)
+    }
+
+    func centralManager(_ central: CBCentralManager, didFailToConnect p: CBPeripheral, error: Error?) {
+        log("Verbindung fehlgeschlagen: \(error?.localizedDescription ?? "?")")
+        connection = .idle
+    }
+
+    func centralManager(_ central: CBCentralManager, didDisconnectPeripheral p: CBPeripheral, error: Error?) {
+        log("Getrennt \(error?.localizedDescription ?? "")")
+        resetConnection()
+        connection = .idle
+        if !userDisconnected {
+            // Try to reconnect (pending connect never times out on CoreBluetooth)
+            connection = .connecting(p.name ?? "Laufband")
+            central.connect(p)
+        }
+    }
+}
+
+// MARK: - CBPeripheralDelegate
+
+extension TreadmillManager: CBPeripheralDelegate {
+    func peripheral(_ p: CBPeripheral, didDiscoverServices error: Error?) {
+        let services = p.services ?? []
+        log("Services: \(services.map(\.uuid.uuidString))")
+        for s in services { p.discoverCharacteristics(nil, for: s) }
+
+        // Pick the first protocol whose service exists
+        for make in allProtocols {
+            let candidate = make()
+            if services.contains(where: { $0.uuid == candidate.serviceUUID }) {
+                proto = candidate
+                protocolName = candidate.name
+                log("Protokoll: \(candidate.name)")
+                break
+            }
+        }
+        if proto == nil { log("⚠︎ Kein bekanntes Protokoll gefunden – bitte Log prüfen") }
+    }
+
+    func peripheral(_ p: CBPeripheral, didDiscoverCharacteristicsFor service: CBService, error: Error?) {
+        for c in service.characteristics ?? [] {
+            log("  [\(service.uuid.uuidString)] char \(c.uuid.uuidString) props=\(c.properties.rawValue)")
+        }
+        guard let proto, service.uuid == proto.serviceUUID else { return }
+        for c in service.characteristics ?? [] {
+            if c.uuid == proto.writeUUID { writeChar = c }
+            if proto.notifyUUIDs.contains(c.uuid), c.properties.contains(.notify) || c.properties.contains(.indicate) {
+                p.setNotifyValue(true, for: c)
+            }
+        }
+        if writeChar != nil {
+            savedDeviceID = p.identifier
+            if let n = devices.first(where: { $0.id == p.identifier })?.name { UserDefaults.standard.set(n, forKey: "deviceName") }
+            connection = .connected(UserDefaults.standard.string(forKey: "deviceName") ?? p.name ?? "Laufband")
+            startKeepalive()
+            let initPkts = proto.initPackets()
+            if !initPkts.isEmpty { send(initPkts) }
+        } else {
+            log("⚠︎ Schreib-Characteristic \(proto.writeUUID) fehlt")
+        }
+    }
+
+    func peripheral(_ p: CBPeripheral, didUpdateValueFor c: CBCharacteristic, error: Error?) {
+        guard let data = c.value else { return }
+        let parsed = proto?.parse(data, from: c.uuid)
+        if UserDefaults.standard.bool(forKey: "verboseLog") || parsed == nil {
+            log("← [\(c.uuid.uuidString)] \(data.hex)")
+        }
+        if let parsed { handleStatus(parsed) }
+    }
+
+    func peripheral(_ p: CBPeripheral, didWriteValueFor c: CBCharacteristic, error: Error?) {
+        if let error { log("Schreibfehler: \(error.localizedDescription)") }
+    }
+
+    func peripheral(_ p: CBPeripheral, didUpdateNotificationStateFor c: CBCharacteristic, error: Error?) {
+        log("Notify \(c.uuid.uuidString): \(c.isNotifying ? "an" : "aus") \(error?.localizedDescription ?? "")")
+    }
+}
+
+extension Data {
+    var hex: String { map { String(format: "%02X", $0) }.joined(separator: " ") }
+}
+
+func fmt(_ v: Double) -> String { String(format: "%.1f", v) }
