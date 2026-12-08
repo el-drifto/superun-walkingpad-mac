@@ -61,6 +61,8 @@ cd superun-walkingpad-mac
 ./release.sh 1.0.0    # -> build/WalkingPad.dmg
 ```
 
+Builds are signed with the maintainer's own certificate when it is in the keychain (so macOS keeps the Bluetooth permission across updates); otherwise they are signed ad-hoc. Use `SIGN_IDENTITY="Your Identity" ./build.sh` to sign with your own.
+
 ## Protocol (PitPat `FBA0`)
 
 Service `FBA0`, write characteristic `FBA1`, notify characteristic `FBA2`.

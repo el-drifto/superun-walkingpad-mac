@@ -50,5 +50,14 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 </plist>
 PLIST
 
-codesign --force --sign - "$APP"
-echo "Built $APP (version $VERSION, build $BUILD)"
+# Sign with a stable certificate if available, so macOS keeps the Bluetooth
+# permission across rebuilds and updates. Falls back to ad-hoc signing.
+SIGN_IDENTITY="${SIGN_IDENTITY:-Benjamin Szturmaj (WalkingPad)}"
+if security find-identity -p codesigning 2>/dev/null | grep -q "\"$SIGN_IDENTITY\""; then
+  codesign --force --sign "$SIGN_IDENTITY" "$APP"
+  SIGNED_WITH="$SIGN_IDENTITY"
+else
+  codesign --force --sign - "$APP"
+  SIGNED_WITH="ad-hoc"
+fi
+echo "Built $APP (version $VERSION, build $BUILD, signed: $SIGNED_WITH)"
